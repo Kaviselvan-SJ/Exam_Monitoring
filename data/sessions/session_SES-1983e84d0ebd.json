@@ -1,0 +1,14 @@
+{
+  "session_id": "SES-1983e84d0ebd",
+  "student_id": "STU-2026-CS-999",
+  "exam_id": "EXAM-INTEGRATION-TEST",
+  "status": "COMPLETED",
+  "start_time": "2026-08-23T12:07:32.209569+00:00",
+  "end_time": "2026-08-23T12:07:32.328020+00:00",
+  "event_count": 5,
+  "metadata": {
+    "mode": "E2E_TEST",
+    "last_heartbeat": "2026-08-23T12:07:32.314315+00:00",
+    "health_status": "ACTIVE"
+  }
+}

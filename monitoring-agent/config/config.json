@@ -1,0 +1,7 @@
+{
+    "student_id": "STUDENT-001",
+    "session_id": "SESSION-001",
+    "exam_directory": ".",
+    "raw_log_path": "data/raw/raw_events.jsonl",
+    "poll_interval_seconds": 2.0
+}

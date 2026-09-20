@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Exam Monitoring Controller</title>
+    <style>
+      :root {
+        --bg-main: #0B0F17;
+        --bg-card: #111827;
+        --border-card: rgba(255, 255, 255, 0.1);
+        --text-primary: #F8FAFC;
+        --text-secondary: #94A3B8;
+        --accent-indigo: #6366F1;
+        --status-active: #10B981;
+        --status-inactive: #64748B;
+      }
+
+      body {
+        width: 320px;
+        margin: 0;
+        padding: 16px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background-color: var(--bg-main);
+        color: var(--text-primary);
+        box-sizing: border-box;
+      }
+
+      .card {
+        background: var(--bg-card);
+        border: 1px solid var(--border-card);
+        border-radius: 10px;
+        padding: 16px;
+        margin-bottom: 12px;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 16px;
+      }
+
+      .header h2 {
+        font-size: 1rem;
+        margin: 0;
+        font-weight: 700;
+      }
+
+      .status-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.04);
+        margin-bottom: 14px;
+      }
+
+      .switch {
+        position: relative;
+        display: inline-block;
+        width: 44px;
+        height: 24px;
+      }
+
+      .switch input {
+        opacity: 0;
+        width: 0;
+        height: 0;
+      }
+
+      .slider {
+        position: absolute;
+        cursor: pointer;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background-color: #334155;
+        transition: 0.2s;
+        border-radius: 24px;
+      }
+
+      .slider:before {
+        position: absolute;
+        content: "";
+        height: 18px;
+        width: 18px;
+        left: 3px;
+        bottom: 3px;
+        background-color: white;
+        transition: 0.2s;
+        border-radius: 50%;
+      }
+
+      input:checked + .slider {
+        background-color: var(--status-active);
+      }
+
+      input:checked + .slider:before {
+        transform: translateX(20px);
+      }
+
+      .form-group {
+        margin-bottom: 10px;
+      }
+
+      label {
+        display: block;
+        font-size: 0.75rem;
+        color: var(--text-secondary);
+        margin-bottom: 4px;
+        font-weight: 600;
+      }
+
+      input[type="text"] {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid var(--border-card);
+        color: var(--text-primary);
+        font-size: 0.85rem;
+        box-sizing: border-box;
+      }
+
+      .btn-save {
+        width: 100%;
+        padding: 10px;
+        border-radius: 6px;
+        border: none;
+        background: linear-gradient(135deg, #6366F1, #4F46E5);
+        color: #FFFFFF;
+        font-size: 0.85rem;
+        font-weight: 700;
+        cursor: pointer;
+        margin-top: 10px;
+        transition: opacity 0.2s;
+      }
+
+      .btn-save:hover {
+        opacity: 0.9;
+      }
+
+      .save-toast {
+        display: none;
+        margin-top: 8px;
+        font-size: 0.75rem;
+        color: #34D399;
+        text-align: center;
+        font-weight: 700;
+      }
+
+      .footer {
+        font-size: 0.7rem;
+        color: var(--text-secondary);
+        text-align: center;
+        margin-top: 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="header">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#6366F1" stroke-width="2">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+        <h2>Exam Monitor Control</h2>
+      </div>
+
+      <div class="status-banner">
+        <div>
+          <span style="font-size: 0.75rem; color: var(--text-secondary); display: block;">MONITORING STATUS</span>
+          <strong id="statusText" style="font-size: 0.85rem; color: var(--status-inactive);">DISABLED</strong>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="toggleMonitoring">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="form-group">
+        <label for="studentId">Student ID / Roll Number</label>
+        <input type="text" id="studentId" placeholder="e.g. 23CSE101" />
+      </div>
+
+      <div class="form-group">
+        <label for="sessionId">Active Session Code</label>
+        <input type="text" id="sessionId" placeholder="e.g. CS101_TEST" />
+      </div>
+
+      <div class="form-group">
+        <label for="apiEndpoint">Backend API Endpoint</label>
+        <input type="text" id="apiEndpoint" value="http://127.0.0.1:8000/api/v1/events" />
+      </div>
+
+      <button type="button" id="saveBtn" class="btn-save">💾 Save & Enable Monitoring</button>
+      <div id="saveToast" class="save-toast">✓ Settings Saved Successfully!</div>
+    </div>
+
+    <div class="card" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px;">
+      <span style="font-size: 0.75rem; color: var(--text-secondary);">Events Transmitted:</span>
+      <strong id="eventsCount" style="font-size: 1rem; color: var(--accent-indigo);">0</strong>
+    </div>
+
+    <div class="footer">
+      Strict Privacy Telemetry: Captures Domain Name, Page Title & Search Queries Only.
+    </div>
+
+    <script src="../dist/popup.js"></script>
+  </body>
+</html>

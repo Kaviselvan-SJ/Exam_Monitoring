@@ -1,0 +1,132 @@
+import argparse
+import json
+import os
+import sys
+import joblib
+import numpy as np
+import pandas as pd
+from typing import Any, Dict, Union
+
+# Add ml/src to sys.path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from anomaly import IsolationForestAnomalyDetector
+
+
+class BehavioralInferenceEngine:
+    """Real-time Behavioral Risk & Anomaly Scoring Inference Engine."""
+
+    def __init__(self, model_dir: str = "ml/models"):
+        self.model_dir = model_dir
+        self.model_path = os.path.join(model_dir, "best_model.pkl")
+        self.scaler_path = os.path.join(model_dir, "preprocessor.pkl")
+        self.encoder_path = os.path.join(model_dir, "label_encoder.pkl")
+        self.iso_path = os.path.join(model_dir, "isolation_forest.pkl")
+        self.features_path = os.path.join(model_dir, "feature_names.json")
+
+        self._load_artifacts()
+
+    def _load_artifacts(self) -> None:
+        """Load trained models and preprocessing artifacts from disk."""
+        if not os.path.exists(self.model_path):
+            raise FileNotFoundError(f"Trained model artifact not found at: {self.model_path}")
+
+        self.model = joblib.load(self.model_path)
+        self.scaler = joblib.load(self.scaler_path)
+        self.label_encoder = joblib.load(self.encoder_path)
+        self.isolation_forest = IsolationForestAnomalyDetector.load(self.iso_path)
+
+        with open(self.features_path, "r", encoding="utf-8") as f:
+            self.feature_names = json.load(f)
+
+    def predict_session(
+        self, session_features: Union[Dict[str, Any], pd.DataFrame]
+    ) -> Dict[str, Any]:
+        """Predict behavioral label, class probabilities, anomaly risk score, and composite risk index.
+        
+        Args:
+            session_features: Dictionary or single-row DataFrame containing quantitative session features.
+            
+        Returns:
+            Dictionary containing prediction analysis results.
+        """
+        if isinstance(session_features, dict):
+            session_id = session_features.get("session_id", "UNKNOWN_SESSION")
+            df = pd.DataFrame([session_features])
+        elif isinstance(session_features, pd.DataFrame):
+            session_id = session_features.iloc[0].get("session_id", "UNKNOWN_SESSION") if "session_id" in session_features.columns else "UNKNOWN_SESSION"
+            df = session_features.copy()
+        else:
+            raise ValueError("session_features must be a dictionary or pandas DataFrame")
+
+        # Ensure all required features exist (fill missing with 0.0)
+        for col in self.feature_names:
+            if col not in df.columns:
+                df[col] = 0.0
+
+        X_input = df[self.feature_names]
+        X_scaled = pd.DataFrame(self.scaler.transform(X_input), columns=self.feature_names)
+
+        # 1. Supervised Model Prediction
+        pred_encoded = self.model.predict(X_scaled)[0]
+        predicted_label = str(self.label_encoder.inverse_transform([pred_encoded])[0])
+
+        proba_arr = self.model.predict_proba(X_scaled)[0]
+        classes = list(self.label_encoder.classes_)
+        probabilities = {cls: float(prob) for cls, prob in zip(classes, proba_arr)}
+
+        # 2. Unsupervised Anomaly Risk Score
+        anomaly_risk_score = float(self.isolation_forest.calculate_risk_score(X_scaled)[0])
+
+        # 3. Composite Risk Index (Combined Supervised Risk + Anomaly Score)
+        suspicious_prob = probabilities.get("SUSPICIOUS", 0.0)
+        ai_prob = probabilities.get("AI_ASSISTED", 0.0)
+        supervised_risk = max(suspicious_prob, ai_prob)
+
+        composite_risk_score = float(0.70 * supervised_risk + 0.30 * anomaly_risk_score)
+        is_flagged = bool(composite_risk_score >= 0.50 or predicted_label in ["SUSPICIOUS", "AI_ASSISTED"])
+
+        return {
+            "session_id": session_id,
+            "predicted_label": predicted_label,
+            "probabilities": probabilities,
+            "anomaly_risk_score": round(anomaly_risk_score, 4),
+            "composite_risk_score": round(composite_risk_score, 4),
+            "is_flagged": is_flagged,
+        }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Academic Integrity Session Inference Engine")
+    parser.add_argument(
+        "--data-path",
+        type=str,
+        default="data/features/synthetic_session_features.csv",
+        help="Path to feature dataset CSV for test inference",
+    )
+    parser.add_argument(
+        "--session-id",
+        type=str,
+        default=None,
+        help="Optional session_id to run test inference on",
+    )
+
+    args = parser.parse_args()
+
+    engine = BehavioralInferenceEngine(model_dir="ml/models")
+    df_features = pd.read_csv(args.data_path)
+
+    if args.session_id and "session_id" in df_features.columns:
+        match = df_features[df_features["session_id"] == args.session_id]
+        if not match.empty:
+            sample_row = match.iloc[0].to_dict()
+        else:
+            sample_row = df_features.iloc[0].to_dict()
+    else:
+        sample_row = df_features.iloc[0].to_dict()
+
+    result = engine.predict_session(sample_row)
+    print("\n==================================================")
+    print("        INFERENCE PREDICTION RESULT")
+    print("==================================================")
+    print(json.dumps(result, indent=2))

@@ -1,0 +1,108 @@
+from typing import Any, Dict, List, Union
+import pandas as pd
+
+from risk_schemas import Indicator, ScoringConfig, SeverityLevel
+
+
+
+
+def extract_behavioral_indicators(
+    features: Union[Dict[str, Any], pd.Series],
+    ml_predicted_label: str = "UNKNOWN",
+    config: ScoringConfig = None,
+) -> List[Indicator]:
+    """Analyze session feature signals and extract rule-based behavioral indicators with severity ratings."""
+    config = config or ScoringConfig()
+    indicators = []
+
+    def get_val(key: str, default: float = 0.0) -> float:
+        if isinstance(features, dict):
+            val = features.get(key, default)
+        elif isinstance(features, (pd.Series, pd.DataFrame)):
+            val = features.get(key, default)
+        else:
+            val = default
+        try:
+            return float(val)
+        except (ValueError, TypeError):
+            return default
+
+    # 1. AI Assistance Interaction (HIGH)
+    ext_site_count = get_val("external_site_count", 0)
+    if ml_predicted_label == "AI_ASSISTED" or (ext_site_count >= config.ai_site_count_threshold and get_val("search_count", 0) > 0):
+        indicators.append(
+            Indicator(
+                type="AI_SITE_INTERACTION",
+                severity=SeverityLevel.HIGH,
+                description=f"Interaction with AI tools detected (external site count: {int(ext_site_count)}).",
+            )
+        )
+
+    # 2. Rapid Copy Paste (HIGH)
+    rapid_cp = get_val("rapid_copy_paste_count", 0)
+    if rapid_cp >= config.rapid_copy_paste_threshold:
+        indicators.append(
+            Indicator(
+                type="RAPID_COPY_PASTE",
+                severity=SeverityLevel.HIGH,
+                description=f"Detected {int(rapid_cp)} rapid copy-to-paste actions (< 3s gap).",
+            )
+        )
+
+    # 3. Suspicious Event Sequence (HIGH)
+    susp_seq = get_val("suspicious_sequence_count", 0)
+    if susp_seq >= 1:
+        indicators.append(
+            Indicator(
+                type="SUSPICIOUS_SEQUENCE_PATTERN",
+                severity=SeverityLevel.HIGH,
+                description=f"Detected {int(susp_seq)} instances of search -> copy -> paste -> file modify sequence.",
+            )
+        )
+
+    # 4. Frequent External Search (MEDIUM)
+    searches = get_val("search_count", 0)
+    if searches >= config.frequent_search_threshold:
+        indicators.append(
+            Indicator(
+                type="FREQUENT_EXTERNAL_SEARCH",
+                severity=SeverityLevel.MEDIUM,
+                description=f"Executed {int(searches)} web search queries during the examination.",
+            )
+        )
+
+    # 5. High Context Switching (MEDIUM)
+    context_switches = get_val("context_switch_count", 0)
+    if context_switches >= config.context_switch_threshold:
+        indicators.append(
+            Indicator(
+                type="HIGH_CONTEXT_SWITCHING",
+                severity=SeverityLevel.MEDIUM,
+                description=f"Recorded {int(context_switches)} window focus switches across applications.",
+            )
+        )
+
+    # 7. Blocked Application Launch Attempt (HIGH)
+    blocked_app_count = get_val("blocked_app_count", 0) or get_val("blocked_application_count", 0)
+    if blocked_app_count >= 1:
+        indicators.append(
+            Indicator(
+                type="BLOCKED_APPLICATION_DETECTED",
+                severity=SeverityLevel.HIGH,
+                description=f"Attempted to launch prohibited application(s) during exam ({int(blocked_app_count)} instance(s)).",
+            )
+        )
+
+    # 8. Blocked Website Access Attempt (HIGH)
+    blocked_site_count = get_val("blocked_site_count", 0) or get_val("blocked_website_count", 0)
+    if blocked_site_count >= 1:
+        indicators.append(
+            Indicator(
+                type="BLOCKED_WEBSITE_ACCESS",
+                severity=SeverityLevel.HIGH,
+                description=f"Attempted access to restricted domain(s) during active exam ({int(blocked_site_count)} instance(s)).",
+            )
+        )
+
+    return indicators
+

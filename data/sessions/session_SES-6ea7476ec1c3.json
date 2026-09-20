@@ -1,0 +1,13 @@
+{
+  "session_id": "SES-6ea7476ec1c3",
+  "student_id": "STUDENT-101",
+  "exam_id": "EXAM-2026",
+  "status": "COMPLETED",
+  "start_time": "2026-08-20T16:06:21.212079+00:00",
+  "end_time": "2026-08-20T16:06:21.226829+00:00",
+  "event_count": 0,
+  "metadata": {
+    "course": "Computer Science",
+    "end_reason": "Exam finished successfully"
+  }
+}
