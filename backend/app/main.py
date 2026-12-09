@@ -8,10 +8,12 @@ from fastapi.middleware.cors import CORSMiddleware
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import settings
-from db.session import engine
-from sqlalchemy import inspect
+from db.session import SessionLocal, engine
+from models.db_models import Institution, LEGACY_INSTITUTION, StaffUser
+from sqlalchemy import inspect, select
 from alembic.migration import MigrationContext
 from routers import health, sessions, events, auth, reports, exam_sessions, websocket, admin, labs
+from utils.security import hash_password
 
 from utils.exceptions import BaseAPIException, custom_api_exception_handler
 
@@ -26,6 +28,33 @@ logger = logging.getLogger(__name__)
 from contextlib import asynccontextmanager
 
 
+def _bootstrap_default_admin() -> None:
+    """Create the initial ADMIN account from env vars if configured and missing."""
+    email = settings.DEFAULT_ADMIN_EMAIL.strip().lower()
+    password = settings.DEFAULT_ADMIN_PASSWORD
+    if not email or not password:
+        return
+    from uuid import uuid4
+
+    with SessionLocal() as db:
+        if db.scalar(select(StaffUser).filter_by(email=email)):
+            return
+        if not db.get(Institution, LEGACY_INSTITUTION):
+            db.add(Institution(institution_id=LEGACY_INSTITUTION, name="Existing institution"))
+        db.add(
+            StaffUser(
+                staff_id=uuid4().hex,
+                email=email,
+                name=settings.DEFAULT_ADMIN_NAME.strip() or "Administrator",
+                role="ADMIN",
+                institution_id=LEGACY_INSTITUTION,
+                hashed_password=hash_password(password),
+            )
+        )
+        db.commit()
+        logger.info("Bootstrapped default ADMIN account: %s", email)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if len(settings.SECRET_KEY) < 32:
@@ -35,6 +64,7 @@ async def lifespan(app: FastAPI):
             raise RuntimeError("Database revision mismatch. Run the online schema migrations.")
         if "student_exam_sessions" not in inspect(connection).get_table_names():
             raise RuntimeError("Online exam schema is missing")
+    _bootstrap_default_admin()
     logger.info("FastAPI Backend started successfully [Data Dir: %s]", settings.DATA_DIR)
     yield
     logger.info("FastAPI Backend shutting down cleanly.")

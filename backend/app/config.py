@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     CORS_ORIGINS: List[str] = []
     SECRET_KEY: str = ""
+    DEFAULT_ADMIN_EMAIL: str = ""
+    DEFAULT_ADMIN_PASSWORD: str = ""
+    DEFAULT_ADMIN_NAME: str = "Administrator"
 
     # PostgreSQL Database Settings
     POSTGRES_USER: str = "postgres"
