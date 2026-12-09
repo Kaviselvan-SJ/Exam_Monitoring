@@ -13,7 +13,8 @@ export const NotificationCenter: React.FC = () => {
     const token = localStorage.getItem('staff_token');
     if (!token) return;
     const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const endpoint = `${scheme}//${window.location.host}/api/v1/ws/notifications`;
+    const wsBase = import.meta.env.VITE_WS_BASE_URL || `${scheme}//${window.location.host}/api/v1`;
+    const endpoint = `${wsBase}/ws/notifications`;
     let socket: WebSocket | null = null;
     let reconnect: number | undefined;
     let toastTimer: number | undefined;
