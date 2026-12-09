@@ -1,0 +1,33 @@
+
+.timeline-back { display: inline-flex; align-items: center; gap: 6px; color: #b2c6ff; margin-bottom: 6px; }
+.timeline-filters { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--border-card); }
+.timeline-filters button {
+  background: transparent; color: var(--text-secondary); padding: 8px 10px;
+  border: 0; border-bottom: 2px solid transparent; cursor: pointer; font: inherit;
+}
+.timeline-filters button[aria-pressed="true"] { color: var(--text-primary); border-color: #87a9ff; }
+.timeline-state { padding: 20px; border: 1px solid var(--border-card); color: var(--text-secondary); }
+.timeline-wrap { border-radius: 6px; }
+.timeline-table { min-width: 640px; }
+.timeline-table td { vertical-align: top; padding-block: 12px; }
+.timeline-table tbody tr:nth-child(even) { background: #111a28; }
+.timeline-time { width: 112px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timeline-time span, .timeline-activity span, .timeline-source { display: block; color: var(--text-secondary); font-size: .8rem; }
+.timeline-activity { width: 43%; overflow-wrap: anywhere; }
+.timeline-kind { font-weight: 600; }
+.timeline-kind-restricted { color: #ffc488; }
+.timeline-excerpt {
+  margin: 7px 0 0; padding: 8px 10px; border: 1px solid #35455c; border-radius: 4px;
+  background: #0c1421; color: var(--text-primary); max-height: 8rem; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; font: .83rem / 1.5 Consolas, monospace;
+}
+.timeline-technical { width: 25%; overflow-wrap: anywhere; }
+.timeline-technical summary { cursor: pointer; color: #b2c6ff; white-space: nowrap; }
+.timeline-technical dl { margin-top: 8px; display: grid; grid-template-columns: minmax(70px, .75fr) minmax(0, 1fr); gap: 5px 8px; font-size: .78rem; }
+.timeline-technical dt { color: var(--text-secondary); }
+.timeline-technical dd { margin: 0; }
+@media (max-width: 700px) {
+  .timeline-table th, .timeline-table td { padding-inline: 8px; }
+  .timeline-technical dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .timeline-technical dd { margin-bottom: 5px; }
+}

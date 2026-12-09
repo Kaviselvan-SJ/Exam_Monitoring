@@ -1,6 +1,7 @@
 import ctypes
 import logging
 import platform
+import re
 from typing import Optional, Tuple
 from models.event import EventType
 from monitors.base_monitor import BaseMonitor
@@ -17,9 +18,34 @@ if IS_WINDOWS:
         logger.warning("win32clipboard module unavailable on Windows.")
         IS_WINDOWS = False
 
+CLIPBOARD_EXCERPT_LIMIT = 2000
+
+SENSITIVE_PATTERNS = [
+    re.compile(r'(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*'),
+    re.compile(r'(?i)(api[_-]?key\s*[:=]\s*)[A-Za-z0-9\-._~+/]+'),
+    re.compile(r'(?i)(password\s*[:=]\s*)\S+'),
+    re.compile(r'(?i)(secret\s*[:=]\s*)\S+'),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{12,})\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{16,}(?:\.[A-Za-z0-9_-]+)?\b"),
+    re.compile(r"(://)[^\s/:@]+:[^\s/@]+@"),
+    re.compile(r"(?i)\b((?:passwd|access[_-]?token)\s*[:=]\s*)\S+"),
+    re.compile(r'AIza[0-9A-Za-z-_]{35}'),
+    re.compile(r'-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]+ PRIVATE KEY-----|\Z)'),
+]
+
+
+def sanitize_sensitive_clipboard(text: str) -> str:
+    """Mask high-entropy authentication tokens and passwords to safeguard student privacy."""
+    if not text:
+        return text
+    sanitized = text
+    for pattern in SENSITIVE_PATTERNS:
+        sanitized = pattern.sub(r'\1[REDACTED_CREDENTIAL]' if pattern.groups > 0 else '[REDACTED_CREDENTIAL]', sanitized)
+    return sanitized
+
 
 class ClipboardMonitor(BaseMonitor):
-    """Monitors Windows clipboard sequence changes and emits metadata-only telemetry events."""
+    """Monitors Windows clipboard sequence changes and emits metadata and optional text excerpts."""
 
     def __init__(
         self,
@@ -27,7 +53,8 @@ class ClipboardMonitor(BaseMonitor):
         session_id: str,
         event_bus,
         poll_interval: float = 1.0,
-        event_dispatcher = None,
+        event_dispatcher=None,
+        capture_text: bool = False,
     ):
         super().__init__(
             student_id=student_id,
@@ -38,6 +65,7 @@ class ClipboardMonitor(BaseMonitor):
             event_dispatcher=event_dispatcher,
         )
 
+        self.capture_text = capture_text
         self._last_sequence: Optional[int] = None
 
     def _get_sequence_number(self) -> Optional[int]:
@@ -51,7 +79,7 @@ class ClipboardMonitor(BaseMonitor):
             logger.debug("Failed to get clipboard sequence number: %s", e)
             return None
 
-    def _inspect_clipboard_metadata(self) -> Tuple[str, int, str]:
+    def _inspect_clipboard_metadata(self) -> Optional[Tuple[str, int, str]]:
         """Inspect available clipboard format, length, and raw text content."""
         content_type = "unknown"
         content_length = 0
@@ -80,23 +108,25 @@ class ClipboardMonitor(BaseMonitor):
                     content_type = "file_list"
                     files = win32clipboard.GetClipboardData(win32con.CF_HDROP)
                     if files:
-                        text_content = ", ".join(files)
                         content_length = len(files)
                 elif win32clipboard.IsClipboardFormatAvailable(win32con.CF_DIB) or win32clipboard.IsClipboardFormatAvailable(win32con.CF_BITMAP):
                     content_type = "bitmap"
                     content_length = 0  # Image format
-                    text_content = "[BITMAP IMAGE]"
             finally:
                 win32clipboard.CloseClipboard()
         except Exception as e:
             logger.debug("Clipboard locked or error reading clipboard data: %s", e)
+            return None
 
-        return content_type, content_length, text_content
+        return content_type, content_length, text_content if self.capture_text else ""
 
     def on_start(self) -> None:
         """Set baseline sequence number."""
         self._last_sequence = self._get_sequence_number()
         logger.info("ClipboardMonitor initialized with initial sequence %s.", self._last_sequence)
+
+    def is_ready(self) -> bool:
+        return IS_WINDOWS and super().is_ready()
 
     def poll_once(self) -> None:
         """Poll clipboard sequence number and emit CLIPBOARD_COPY event on change."""
@@ -104,20 +134,26 @@ class ClipboardMonitor(BaseMonitor):
         if current_sequence is None:
             return
 
-        if self._last_sequence is not None and current_sequence != self._last_sequence:
+        if self._last_sequence is None:
             self._last_sequence = current_sequence
-            content_type, content_length, text_content = self._inspect_clipboard_metadata()
-            
-            # Emit copy metadata and raw text event
-            self.emit_event(
-                event_type=EventType.CLIPBOARD_COPY,
-                data={
-                    "content_type": content_type,
-                    "content_length": content_length,
-                    "text_content": text_content,
-                    "sequence_number": current_sequence,
-                },
-            )
-        elif self._last_sequence is None:
-            self._last_sequence = current_sequence
+            return
+        if current_sequence == self._last_sequence:
+            return
 
+        observation = self._inspect_clipboard_metadata()
+        if observation is None or self._get_sequence_number() != current_sequence:
+            return
+        self._last_sequence = current_sequence
+        content_type, content_length, text_content = observation
+        evidence = {
+            "content_type": content_type,
+            "content_length": content_length,
+            "sequence_number": current_sequence,
+        }
+        if self.capture_text and content_type in ("unicode_text", "text") and text_content:
+            sanitized = sanitize_sensitive_clipboard(text_content.replace("\x00", ""))
+            if sanitized:
+                evidence["clipboard_excerpt"] = sanitized[:CLIPBOARD_EXCERPT_LIMIT]
+                if len(sanitized) > CLIPBOARD_EXCERPT_LIMIT:
+                    evidence["text_truncated"] = True
+        self.emit_event(event_type=EventType.CLIPBOARD_COPY, data=evidence)

@@ -13,8 +13,8 @@ def generate_human_explanation(
     """Generate a transparent, human-readable plain-language explanation of the risk score for human proctors."""
     if not indicators:
         return (
-            f"Session classified as '{ml_predicted_label}' with LOW risk score ({risk_score:.2f}). "
-            "No suspicious behavioral indicators were triggered during this examination."
+            f"Prediction: {ml_predicted_label}. Composite risk: {risk_level.value} ({risk_score:.2f}). "
+            "No rules triggered in the analyzed events."
         )
 
     high_indicators = [ind for ind in indicators if ind.severity == SeverityLevel.HIGH]
@@ -22,12 +22,12 @@ def generate_human_explanation(
 
     summary_parts = []
     summary_parts.append(
-        f"Session flagged for '{risk_level.value}' (Risk Score: {risk_score:.2f}, ML Classification: '{ml_predicted_label}')."
+        f"Prediction: {ml_predicted_label}. Composite risk: {risk_level.value} ({risk_score:.2f})."
     )
 
     if high_indicators:
         high_types = ", ".join([ind.type for ind in high_indicators])
-        summary_parts.append(f"Critical high-severity indicators detected: [{high_types}].")
+        summary_parts.append(f"High-severity rule findings: [{high_types}].")
 
     if med_indicators:
         med_types = ", ".join([ind.type for ind in med_indicators])

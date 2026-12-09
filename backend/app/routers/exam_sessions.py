@@ -1,21 +1,27 @@
 import logging
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from db.session import get_db
-from models.db_models import StaffUser, Student, StudentExamSessionDB, EventDB, PredictionDB, LLMReviewDB
+from utils.evidence import serialize_event
+from models.db_models import Student, StudentExamSessionDB, EventDB, ExamSessionDB, Lab, LEGACY_INSTITUTION
 from schemas.exam_session import (
     CreateExamSessionRequest,
+    ExamRosterRequest,
     ExamSessionResponse,
     StudentJoinRequest,
     ForceEndSessionRequest,
     UpdateStudentReviewRequest,
+    RequestStudentLLMReviewRequest,
 )
-from services.exam_session_service import ExamSessionService
-from services.analysis_service import SessionAnalysisService
-from services.llm_service import LLMDecisionSupportService
-from utils.security import get_current_user, get_current_user_optional
+from services.exam_session_service import ExamSessionService, as_utc
+from services.analysis_service import default_analysis_service
+from services.llm_service import LLMReviewRequest, default_llm_service, serialize_review, serialize_staff_decision
+from utils.security import get_current_user, require_exam_access, visible_exams, visible_labs
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +37,11 @@ def create_exam_session(
     """Faculty endpoint to create a new examination session."""
     faculty_id = current_user.get("user_id", "FACULTY-001")
     service = ExamSessionService(db)
+    if req.lab_id:
+        if db.scalar(select(Lab.lab_id).where(Lab.lab_id == req.lab_id, visible_labs(current_user))) is None:
+            raise HTTPException(status_code=404, detail="Lab not found")
+    elif current_user["institution_id"] != LEGACY_INSTITUTION:
+        raise HTTPException(status_code=422, detail="A lab is required")
     try:
         session_dict = service.create_session(
             session_name=req.session_name,
@@ -41,7 +52,7 @@ def create_exam_session(
             start_time=req.start_time,
             end_date=req.end_date,
             end_time=req.end_time,
-            faculty_id=faculty_id,
+            faculty_id=faculty_id, institution_id=current_user["institution_id"], lab_id=req.lab_id,
             timezone_name=req.timezone,
             blocked_applications=req.blocked_applications,
             blocked_websites=req.blocked_websites,
@@ -49,30 +60,70 @@ def create_exam_session(
             notify_on_blocked_app=req.notify_on_blocked_app,
             notify_on_blocked_website=req.notify_on_blocked_website,
             notify_on_exam_ended=req.notify_on_exam_ended,
+            capture_clipboard_text=req.capture_clipboard_text,
             exam_question=req.exam_question,
         )
 
         return ExamSessionResponse(**session_dict)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Exam could not be created with that code") from exc
 
 
 @router.get("", response_model=List[ExamSessionResponse])
 def list_exam_sessions(
     status_filter: Optional[str] = Query(None, alias="status"),
+    lab_id: Optional[str] = Query(None, max_length=64),
+    search: Optional[str] = Query(None, max_length=100),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
-    current_user: Optional[Dict[str, Any]] = Depends(get_current_user_optional),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """List examination sessions filtered by status and role-based faculty scoping."""
     service = ExamSessionService(db)
-    faculty_id = None
-    if current_user and current_user.get("role") not in ("ADMIN", "SYSTEM"):
-        faculty_id = current_user.get("user_id")
-    sessions = service.repo.list_exam_sessions(status=status_filter, faculty_id=faculty_id)
-    return [ExamSessionResponse(**service.format_session_dict(s)) for s in sessions]
+    query = select(ExamSessionDB).where(visible_exams(current_user)).options(
+        joinedload(ExamSessionDB.lab),
+    )
+    if lab_id:
+        query = query.where(ExamSessionDB.lab_id == lab_id)
+    if search:
+        query = query.where(or_(ExamSessionDB.session_name.icontains(search, autoescape=True),
+                                ExamSessionDB.session_code.icontains(search, autoescape=True)))
+    now = datetime.now(timezone.utc)
+    if status_filter == "ACTIVE":
+        query = query.where(ExamSessionDB.status.notin_(("ENDED", "CANCELLED")),
+                            ExamSessionDB.start_time <= now, ExamSessionDB.end_time > now)
+    elif status_filter == "UPCOMING":
+        query = query.where(ExamSessionDB.status.notin_(("ENDED", "CANCELLED")), ExamSessionDB.start_time > now)
+    elif status_filter == "ENDED":
+        query = query.where(or_(ExamSessionDB.status == "ENDED",
+                                (ExamSessionDB.status != "CANCELLED") & (ExamSessionDB.end_time <= now)))
+    elif status_filter == "CANCELLED":
+        query = query.where(ExamSessionDB.status == "CANCELLED")
+    elif status_filter:
+        raise HTTPException(status_code=422, detail="Unknown examination status")
+    query = query.order_by(ExamSessionDB.start_time.desc(), ExamSessionDB.session_id).offset(offset).limit(limit)
+    exams = list(db.scalars(query))
+    if not exams:
+        return []
+    part = StudentExamSessionDB
+    totals = db.execute(select(
+        part.exam_session_id,
+        func.count().label("total_students"),
+        func.sum(case((and_(part.submitted_at.is_(None), part.monitoring_status != "NOT_JOINED",
+                            part.last_heartbeat >= now - timedelta(seconds=45)), 1), else_=0)).label("active_students"),
+        func.sum(case((or_(part.review_status.in_(("UNDER_REVIEW", "FLAGGED_FOR_FURTHER_REVIEW")),
+                           part.risk_score > 0.5), 1), else_=0)).label("requires_review"),
+        func.sum(case((part.risk_score >= 0.7, 1), else_=0)).label("high_risk_signals"),
+    ).where(part.exam_session_id.in_([exam.session_id for exam in exams])).group_by(part.exam_session_id)).mappings()
+    counts = {row["exam_session_id"]: row for row in totals}
+    return [ExamSessionResponse(**service.format_session_dict(exam, counts=counts.get(exam.session_id, {})))
+            for exam in exams]
 
 
-@router.get("/{session_id}", response_model=ExamSessionResponse)
+@router.get("/{session_id}", dependencies=[Depends(require_exam_access)], response_model=ExamSessionResponse)
 def get_exam_session(session_id: str, db: Session = Depends(get_db)):
     """Retrieve details and live statistics for a specific examination session."""
     service = ExamSessionService(db)
@@ -82,7 +133,7 @@ def get_exam_session(session_id: str, db: Session = Depends(get_db)):
     return ExamSessionResponse(**service.format_session_dict(session))
 
 
-@router.post("/{session_id}/end", response_model=ExamSessionResponse)
+@router.post("/{session_id}/end", dependencies=[Depends(require_exam_access)], response_model=ExamSessionResponse)
 def force_end_exam_session(
     session_id: str,
     req: ForceEndSessionRequest,
@@ -103,18 +154,13 @@ def force_end_exam_session(
         end_reason=req.reason or "FACULTY_TERMINATED",
     )
 
-    service.repo.log_audit_event(
-        actor_id=faculty_id,
-        actor_role="FACULTY",
-        action="FACULTY_TERMINATED_SESSION",
-        exam_session_id=session.session_id,
-        details={"reason": req.reason},
-    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Exam session not found")
 
     return ExamSessionResponse(**service.format_session_dict(updated))
 
 
-@router.get("/{session_id}/students")
+@router.get("/{session_id}/students", dependencies=[Depends(require_exam_access)])
 def get_session_students(session_id: str, db: Session = Depends(get_db)):
     """Retrieve participating students for an examination session."""
     service = ExamSessionService(db)
@@ -124,27 +170,51 @@ def get_session_students(session_id: str, db: Session = Depends(get_db)):
 
     participations = service.repo.get_students_for_session(session.session_id)
     results = []
+    exam_status = service.calculate_session_status(session)
     for p in participations:
-        student = db.query(Student).filter(Student.student_id == p.student_id).first()
+        student = p.student
         results.append({
             "student_id": p.student_id,
             "roll_number": student.roll_number if student else p.student_id,
             "name": student.name if student else "Unknown Student",
             "monitoring_session_id": p.monitoring_session_id,
             "login_time": p.login_time.isoformat() if p.login_time else None,
-            "monitoring_status": p.monitoring_status,
+            "monitoring_status": service.monitoring_status(p, exam_status),
+            "capture_health": p.capture_health,
+            "browser_last_seen": p.browser_last_seen.isoformat() if p.browser_last_seen else None,
+            "submitted_at": p.submitted_at.isoformat() if p.submitted_at else None,
             "last_heartbeat": p.last_heartbeat.isoformat() if p.last_heartbeat else None,
             "events_count": p.events_count,
             "risk_score": p.risk_score or 0.0,
             "risk_level": p.risk_level or "LOW",
-            "ml_predicted_label": p.ml_predicted_label or "NORMAL",
+            "ml_predicted_label": p.ml_predicted_label,
             "review_status": p.review_status,
             "review_notes": p.review_notes,
         })
     return results
 
 
-@router.get("/{session_id}/students/{student_id}")
+@router.post("/{session_id}/students", status_code=201)
+def assign_roster_student(req: ExamRosterRequest, db: Session = Depends(get_db),
+                          exam=Depends(require_exam_access)):
+    service = ExamSessionService(db)
+    if service.calculate_session_status(exam) in ("ENDED", "CANCELLED"):
+        raise HTTPException(status_code=409, detail="The exam roster is closed")
+    student = db.scalar(select(Student).where(Student.roll_number == req.roll_number.strip(),
+                                              Student.institution_id == exam.institution_id))
+    if student is None:
+        raise HTTPException(status_code=404, detail="Provisioned student not found")
+    try:
+        participation = service.repo.enroll_student_in_session(exam.session_id, student.student_id, joined=False)
+    except IntegrityError:
+        db.rollback()
+        participation = service.repo.get_student_session(exam.session_id, student.student_id)
+        if participation is None:
+            raise
+    return {"student_id": participation.student_id, "monitoring_session_id": participation.monitoring_session_id}
+
+
+@router.get("/{session_id}/students/{student_id}", dependencies=[Depends(require_exam_access)])
 def get_student_session_details(session_id: str, student_id: str, db: Session = Depends(get_db)):
     """Retrieve student monitoring summary within a specific exam session."""
     service = ExamSessionService(db)
@@ -156,7 +226,7 @@ def get_student_session_details(session_id: str, student_id: str, db: Session = 
     if not part:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student participation record not found.")
 
-    student = db.query(Student).filter(Student.student_id == student_id).first()
+    student = part.student
     return {
         "exam_session_id": session.session_id,
         "session_code": session.session_code,
@@ -164,289 +234,237 @@ def get_student_session_details(session_id: str, student_id: str, db: Session = 
         "student_id": part.student_id,
         "roll_number": student.roll_number if student else part.student_id,
         "student_name": student.name if student else "Student",
+        "name": student.name if student else "Student",
         "monitoring_session_id": part.monitoring_session_id,
         "login_time": part.login_time.isoformat() if part.login_time else None,
-        "monitoring_status": part.monitoring_status,
+        "monitoring_status": service.monitoring_status(part, service.calculate_session_status(session)),
+        "capture_health": part.capture_health,
         "last_heartbeat": part.last_heartbeat.isoformat() if part.last_heartbeat else None,
         "events_count": part.events_count,
         "risk_score": part.risk_score or 0.0,
         "risk_level": part.risk_level or "LOW",
-        "ml_predicted_label": part.ml_predicted_label or "NORMAL",
+        "ml_predicted_label": part.ml_predicted_label,
         "review_status": part.review_status,
         "review_notes": part.review_notes,
     }
 
 
+def student_participation(service: ExamSessionService, exam_id: str, student_id: str):
+    participation = service.repo.get_student_session(exam_id, student_id)
+    if participation is None:
+        raise HTTPException(status_code=404, detail="Student participation not found")
+    return participation
+
+
+def student_events(db: Session, part: StudentExamSessionDB, cutoff: Optional[datetime] = None):
+    query = select(EventDB).where(
+        EventDB.exam_session_id == part.exam_session_id, EventDB.student_id == part.student_id,
+    )
+    if cutoff:
+        query = query.where(EventDB.created_at <= cutoff)
+    rows = db.scalars(query.order_by(EventDB.timestamp, EventDB.event_id))
+    return [serialize_event(row) for row in rows]
+
+
+TIMELINE_CATEGORIES = {
+    "CLIPBOARD": ("CLIPBOARD_COPY", "CLIPBOARD_PASTE"),
+    "APPLICATION": ("PROCESS_START", "PROCESS_STARTED", "PROCESS_STOP", "PROCESS_STOPPED",
+                    "WINDOW_ACTIVE", "WINDOW_FOCUS", "BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED"),
+    "BROWSER": ("DOMAIN_VISIT", "TAB_UPDATE", "SEARCH", "SEARCH_QUERY", "AI_TOOL_INTERACTION",
+                "AI_DOMAIN_INTERACTION", "BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED"),
+    "RESTRICTIONS": ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED",
+                     "BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED"),
+    "WINDOW": ("WINDOW_ACTIVE", "WINDOW_FOCUS"),
+    "FILE": ("FILE_CREATE", "FILE_MODIFY", "FILE_DELETE", "FILE_RENAME"),
+    "SEARCH": ("SEARCH", "SEARCH_QUERY"),
+    "AI": ("AI_TOOL_INTERACTION", "AI_DOMAIN_INTERACTION"),
+}
+
+
 @router.get("/{session_id}/students/{student_id}/timeline")
-def get_student_event_timeline(session_id: str, student_id: str, db: Session = Depends(get_db)):
-    """Retrieve chronological event timeline for student in session."""
-    service = ExamSessionService(db)
-    session = service.repo.get_by_code_or_id(session_id)
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Exam session '{session_id}' not found.")
-
-    student_obj = db.query(Student).filter(
-        (Student.student_id == student_id) | (Student.roll_number == student_id)
-    ).first()
-
-    target_ids = [student_id]
-    if student_obj:
-        target_ids.extend([student_obj.student_id, student_obj.roll_number])
-
-    events = db.query(EventDB).filter(
-        EventDB.exam_session_id == session.session_id,
-        EventDB.student_id.in_(target_ids)
-    ).order_by(EventDB.timestamp.asc()).all()
-
-    return [
-        {
-            "event_id": e.event_id,
-            "session_id": session.session_id,
-            "student_id": e.student_id,
-            "timestamp": e.timestamp.isoformat(),
-            "event_type": e.event_type,
-            "source": e.source,
-            "data": e.data,
-        }
-        for e in events
-    ]
+def get_student_event_timeline(student_id: str, limit: int = Query(100, ge=1, le=200),
+                               order: Literal["asc", "desc"] = "asc",
+                               category: Optional[str] = None,
+                               event: Optional[List[str]] = Query(None, max_length=40),
+                               after_time: Optional[datetime] = None,
+                               after_event: Optional[str] = Query(None, max_length=64),
+                               db: Session = Depends(get_db), exam=Depends(require_exam_access)):
+    part = student_participation(ExamSessionService(db), exam.session_id, student_id)
+    query = select(EventDB).where(
+        EventDB.exam_session_id == part.exam_session_id, EventDB.student_id == part.student_id,
+    )
+    if event:
+        query = query.where(EventDB.event_id.in_(event))
+    elif category:
+        if category not in TIMELINE_CATEGORIES:
+            raise HTTPException(status_code=422, detail="Unknown timeline category")
+        query = query.where(EventDB.event_type.in_(TIMELINE_CATEGORIES[category]))
+    if (after_time is None) != (after_event is None):
+        raise HTTPException(status_code=422, detail="Both cursor components are required")
+    if after_time is not None:
+        if after_time.utcoffset() is None:
+            raise HTTPException(status_code=422, detail="The timeline cursor requires a timezone")
+        after_time = as_utc(after_time)
+        if order == "desc":
+            query = query.where(or_(EventDB.timestamp < after_time,
+                                    and_(EventDB.timestamp == after_time, EventDB.event_id < after_event)))
+        else:
+            query = query.where(or_(EventDB.timestamp > after_time,
+                                    and_(EventDB.timestamp == after_time, EventDB.event_id > after_event)))
+    sorting = (EventDB.timestamp.desc(), EventDB.event_id.desc()) if order == "desc" else (EventDB.timestamp, EventDB.event_id)
+    rows = db.scalars(query.order_by(*sorting).limit(limit))
+    return [serialize_event(row, include_clipboard_text=exam.capture_clipboard_text) for row in rows]
 
 
 @router.get("/{session_id}/students/{student_id}/analysis")
-def get_student_analysis(session_id: str, student_id: str, db: Session = Depends(get_db)):
-    """Trigger automated feature extraction, ML inference, and risk scoring for student in session."""
+def get_student_analysis(student_id: str, db: Session = Depends(get_db),
+                         exam=Depends(require_exam_access)):
     service = ExamSessionService(db)
-    session = service.repo.get_by_code_or_id(session_id)
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Exam session '{session_id}' not found.")
+    part = student_participation(service, exam.session_id, student_id)
+    result = default_analysis_service.analyze_session_events(exam.session_id, part.student_id, student_events(db, part))
+    result["monitoring_status"] = service.monitoring_status(part, service.calculate_session_status(exam))
+    return result
 
-    student_obj = db.query(Student).filter(
-        (Student.student_id == student_id) | (Student.roll_number == student_id)
-    ).first()
 
-    target_ids = [student_id]
-    if student_obj:
-        target_ids.extend([student_obj.student_id, student_obj.roll_number])
-
-    events = db.query(EventDB).filter(
-        EventDB.exam_session_id == session.session_id,
-        EventDB.student_id.in_(target_ids)
-    ).order_by(EventDB.timestamp.asc()).all()
-
-    raw_events = [
-        {
-            "event_id": e.event_id,
-            "session_id": session.session_id,
-            "student_id": e.student_id,
-            "timestamp": e.timestamp.isoformat(),
-            "event_type": e.event_type,
-            "source": e.source,
-            "data": e.data,
-        }
-        for e in events
-    ]
-
-    analysis_service = SessionAnalysisService(db)
-    res = analysis_service.analyze_session_events(session.session_id, student_id, raw_events)
-    return res
-
+@router.get("/{session_id}/students/{student_id}/review-history")
+def get_review_history(student_id: str, db: Session = Depends(get_db),
+                       exam=Depends(require_exam_access)):
+    service = ExamSessionService(db)
+    part = student_participation(service, exam.session_id, student_id)
+    return {
+        "reviews": [{"review_id": row.review_id, "created_at": as_utc(row.created_at).isoformat(),
+                     "provenance": (row.evidence or {}).get("provenance")}
+                    for row in service.repo.list_llm_reviews(exam.session_id, part.student_id)],
+        "staff_decisions": [serialize_staff_decision(row)
+                            for row in service.repo.list_staff_reviews(exam.session_id, part.student_id)],
+    }
 
 
 @router.get("/{session_id}/students/{student_id}/llm-review")
-def get_student_llm_review(session_id: str, student_id: str, db: Session = Depends(get_db)):
-    """Retrieve existing stored AI-assisted secondary review."""
+def get_student_llm_review(student_id: str, review_id: Optional[str] = None,
+                           db: Session = Depends(get_db), exam=Depends(require_exam_access)):
     service = ExamSessionService(db)
-    session = service.repo.get_by_code_or_id(session_id)
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Exam session '{session_id}' not found.")
-
-    student_obj = db.query(Student).filter(
-        (Student.student_id == student_id) | (Student.roll_number == student_id)
-    ).first()
-    actual_student_id = student_obj.student_id if student_obj else student_id
-
-    review = service.repo.get_llm_review(session.session_id, actual_student_id)
-    if not review:
-        return None
-
-    evidence = review.evidence or {}
-    alt_exps = review.alternative_explanations.split("\n") if isinstance(review.alternative_explanations, str) else review.alternative_explanations
-    return {
-        "session_id": review.exam_session_id,
-        "student_id": review.student_id,
-        "exam_question": session.exam_question,
-        "assessment": review.assessment,
-        "observations": evidence.get("observations", []),
-        "relevant_events": evidence.get("relevant_events", []),
-        "potential_concerns": evidence.get("potential_concerns", []),
-        "alternative_explanations": alt_exps,
-        "limitations": evidence.get("limitations", []),
-        "evidence_summary": evidence.get("evidence_summary", {}),
-        "requires_staff_review": evidence.get("requires_staff_review", True),
-        "confidence": review.confidence,
-        "uncertainty": review.uncertainty,
-        "recommended_action": review.recommended_action,
-        "created_at": review.created_at.isoformat() if review.created_at else None,
-    }
+    part = student_participation(service, exam.session_id, student_id)
+    reviews = service.repo.list_llm_reviews(exam.session_id, part.student_id)
+    if review_id:
+        for row in reviews:
+            if row.review_id == review_id:
+                return serialize_review(row)
+        raise HTTPException(status_code=404, detail="Review revision not found")
+    return serialize_review(reviews[0]) if reviews else None
 
 
 @router.post("/{session_id}/students/{student_id}/llm-review")
-def request_student_llm_review(session_id: str, student_id: str, db: Session = Depends(get_db)):
-    """Faculty action to request AI-assisted secondary review with real telemetry logs and actual lab question."""
+def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMReviewRequest] = None,
+                               db: Session = Depends(get_db), exam=Depends(require_exam_access),
+                               current_user: Dict[str, Any] = Depends(get_current_user)):
     service = ExamSessionService(db)
-    session = service.repo.get_by_code_or_id(session_id)
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Exam session '{session_id}' not found.")
+    part = student_participation(service, exam.session_id, student_id)
+    captured_at = datetime.now(timezone.utc)
+    events = student_events(db, part, captured_at)
+    analysis = default_analysis_service.analyze_session_events(exam.session_id, part.student_id, events)
+    if analysis["analysis_status"] != "READY":
+        raise HTTPException(status_code=409, detail=analysis["explanation"])
 
-    student_obj = db.query(Student).filter(
-        (Student.student_id == student_id) | (Student.roll_number == student_id)
-    ).first()
-    roll_number = student_obj.roll_number if student_obj else student_id
-    student_name = student_obj.name if student_obj else "Candidate"
-    actual_student_id = student_obj.student_id if student_obj else student_id
-
-    # Retrieve all student events for this session
-    target_ids = [student_id]
-    if student_obj:
-        target_ids.extend([student_obj.student_id, student_obj.roll_number])
-
-    events = db.query(EventDB).filter(
-        EventDB.exam_session_id == session.session_id,
-        EventDB.student_id.in_(target_ids)
-    ).order_by(EventDB.timestamp.asc()).all()
-
-    # Categorize telemetry evidence
-    timeline_summary = []
-    application_events = []
-    browser_events = []
-    clipboard_events = []
-    file_events = []
-    blocked_app_events = []
-    blocked_site_events = []
-
-    for e in events:
-        entry = {
-            "timestamp": e.timestamp.strftime("%H:%M:%S"),
-            "event_type": e.event_type,
-            "source": e.source,
-            "data": e.data,
-        }
-        timeline_summary.append(entry)
-
-        etype = e.event_type.upper()
-        if "PROCESS" in etype or "WINDOW" in etype or "APPLICATION" in etype:
-            application_events.append(entry)
-        if "BROWSER" in etype or "SEARCH" in etype or "URL" in etype or "PAGE" in etype:
-            browser_events.append(entry)
-        if "CLIPBOARD" in etype or "COPY" in etype or "PASTE" in etype:
-            clipboard_events.append(entry)
-        if "FILE" in etype:
-            file_events.append(entry)
-        if "BLOCKED_APPLICATION" in etype or (e.data and e.data.get("is_blocked")):
-            blocked_app_events.append(entry)
-        if "BLOCKED_WEBSITE" in etype or (e.data and e.data.get("is_blocked_site")):
-            blocked_site_events.append(entry)
-
-    analysis_data = get_student_analysis(session_id=session.session_id, student_id=student_id, db=db)
-
-    from services.llm_service import LLMReviewRequest
+    target_question = (req.exam_question or "").strip() if req else ""
+    target_question = target_question or exam.exam_question
+    findings = {event_id for rule in analysis["indicators"] for event_id in rule["evidence_event_ids"]}
+    ordered = sorted(events, key=lambda event: (
+        event["event_id"] in findings, event["timestamp"], event["event_id"]
+    ), reverse=True)
+    selected = sorted(ordered[:100], key=lambda event: (event["timestamp"], event["event_id"]))
+    blocked_app_events = [e for e in selected if e["event_type"] == "BLOCKED_APPLICATION_DETECTED"]
+    blocked_site_events = [e for e in selected if e["event_type"] in ("BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED")]
     review_req = LLMReviewRequest(
-        session_id=session.session_id,
-        session_code=session.session_code,
-        session_name=session.session_name,
-        exam_question=session.exam_question,
-        student_id=actual_student_id,
-        roll_number=roll_number,
-        student_name=student_name,
-        risk_score=float(analysis_data.get("risk_score", 0.0)),
-        risk_level=str(analysis_data.get("risk_level", "LOW")),
-        ml_predicted_label=str(analysis_data.get("ml_predicted_label", "NORMAL")),
-        indicators=analysis_data.get("indicators", []),
-        features=analysis_data.get("features", {}),
-        timeline_summary=timeline_summary[:50],
-        application_events=application_events[:30],
-        browser_events=browser_events[:30],
-        clipboard_events=clipboard_events[:30],
-        file_events=file_events[:30],
-        blocked_app_events=blocked_app_events,
-        blocked_site_events=blocked_site_events,
+        session_id=exam.session_id, session_code=exam.session_code, session_name=exam.session_name,
+        exam_question=target_question, student_id=part.student_id, roll_number=part.student.roll_number,
+        student_name=part.student.name, risk_score=analysis["risk_score"], risk_level=analysis["risk_level"],
+        ml_predicted_label=analysis["ml_predicted_label"], indicators=analysis["indicators"],
+        features=analysis["features"], timeline_summary=selected,
+        application_events=[e for e in selected if e["event_type"].startswith(("PROCESS", "WINDOW"))],
+        browser_events=[e for e in selected if e["source"] == "browser_extension"
+                        or e["event_type"] in ("DOMAIN_VISIT", "AI_TOOL_INTERACTION", "SEARCH", "SEARCH_QUERY")],
+        clipboard_events=[e for e in selected if e["event_type"].startswith("CLIPBOARD")],
+        file_events=[e for e in selected if e["event_type"].startswith("FILE")],
+        blocked_app_events=blocked_app_events, blocked_site_events=blocked_site_events,
     )
+    res = default_llm_service.generate_review(review_req)
+    by_id = {event["event_id"]: event for event in selected}
+    references = []
+    for citation in res.relevant_events:
+        event_id = citation.get("event_id")
+        if isinstance(event_id, str) and event_id in by_id:
+            event = by_id[event_id]
+            references.append({
+                "event_id": event_id, "timestamp": event["timestamp"], "event": event["event_type"],
+                "significance": str(citation.get("significance", ""))[:1000],
+            })
 
-    llm_service = LLMDecisionSupportService()
-    res = llm_service.generate_review(review_req)
-
-    # Persist review to database
-    alt_exp_str = "\n".join(res.alternative_explanations) if isinstance(res.alternative_explanations, list) else str(res.alternative_explanations)
-    evidence_payload = {
-        "observations": res.observations,
-        "relevant_events": res.relevant_events,
-        "potential_concerns": res.potential_concerns,
-        "limitations": res.limitations,
-        "evidence_summary": res.evidence_summary,
-        "requires_staff_review": res.requires_staff_review,
-        "exam_question": session.exam_question,
+    provenance = {
+        "requester_id": current_user["user_id"], "provider": res.provider, "model": res.model,
+        "snapshot_at": captured_at.isoformat(), "snapshot_event_ids": [event["event_id"] for event in events],
+        "selected_event_ids": list(by_id), "total_events": len(events), "selected_events": len(selected),
+        "analysis_version": analysis["analysis_version"], "prediction_model_version": analysis["model_version"],
+        "monitoring_status": service.monitoring_status(part, service.calculate_session_status(exam)),
+        "capture_health": part.capture_health,
+        "confidence_kind": "provider_reported_uncalibrated" if res.confidence is not None else None,
     }
-
-    service.repo.save_llm_review(
-        exam_session_id=session.session_id,
-        student_id=actual_student_id,
-        assessment=res.assessment,
-        evidence=evidence_payload,
-        alternative_explanations=alt_exp_str,
-        confidence=res.confidence,
-        uncertainty=res.uncertainty,
-        recommended_action=res.recommended_action,
+    evidence_summary = {
+        "total_events_analyzed": analysis["total_events"], "selected_events": len(selected),
+        "risk_score": analysis["risk_score"], "risk_level": analysis["risk_level"],
+        "rules_triggered_count": len(analysis["indicators"]),
+        "blocked_application_violations": analysis["features"].get("blocked_app_count", 0),
+        "blocked_website_violations": analysis["features"].get("blocked_site_count", 0),
+    }
+    review = service.repo.save_llm_review(
+        exam_session_id=exam.session_id, student_id=part.student_id, assessment=res.assessment,
+        evidence={
+            "observations": res.observations, "relevant_events": references,
+            "potential_concerns": res.potential_concerns, "limitations": res.limitations,
+            "evidence_summary": evidence_summary, "requires_staff_review": True,
+            "exam_question": target_question, "provenance": provenance, "analysis_snapshot": analysis,
+        },
+        alternative_explanations="\n".join(res.alternative_explanations), confidence=res.confidence,
+        uncertainty=res.uncertainty, recommended_action=res.recommended_action[:255], commit=False,
     )
-
     service.repo.log_audit_event(
-        actor_id="SYSTEM",
-        actor_role="SYSTEM",
-        action="LLM_ASSESSMENT_GENERATED",
-        exam_session_id=session.session_id,
-        student_id=actual_student_id,
-        details={"risk_score": res.evidence_summary.get("risk_score"), "requires_review": res.requires_staff_review},
+        actor_id=current_user["user_id"], actor_role=current_user["role"], action="LLM_ASSESSMENT_GENERATED",
+        exam_session_id=exam.session_id, student_id=part.student_id,
+        details={"review_id": review.review_id, "provider": res.provider, "model": res.model}, commit=False,
     )
-
-    return res.model_dump()
+    db.commit()
+    return serialize_review(review)
 
 
 @router.post("/{session_id}/students/{student_id}/review")
-def update_student_review_status(
-    session_id: str,
-    student_id: str,
-    req: UpdateStudentReviewRequest,
-    db: Session = Depends(get_db),
-    current_user: Dict[str, Any] = Depends(get_current_user),
-):
-    """Faculty records manual review status (UNREVIEWED, UNDER_REVIEW, REVIEWED, CLEARED, FLAGGED_FOR_FURTHER_REVIEW)."""
+def update_student_review_status(student_id: str, req: UpdateStudentReviewRequest,
+                                 db: Session = Depends(get_db), exam=Depends(require_exam_access),
+                                 current_user: Dict[str, Any] = Depends(get_current_user)):
     service = ExamSessionService(db)
-    session = service.repo.get_by_code_or_id(session_id)
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Exam session '{session_id}' not found.")
-
-    part = service.repo.get_student_session(session.session_id, student_id)
-    if not part:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student participation record not found.")
-
+    part = student_participation(service, exam.session_id, student_id)
+    part = db.scalar(select(StudentExamSessionDB).where(StudentExamSessionDB.id == part.id)
+                     .with_for_update().execution_options(populate_existing=True))
+    if part is None:
+        raise HTTPException(status_code=404, detail="Student participation not found")
+    review_id = req.assessment_id
+    if review_id and not any(row.review_id == review_id
+                             for row in service.repo.list_llm_reviews(exam.session_id, part.student_id)):
+        raise HTTPException(status_code=404, detail="Review revision not found")
+    previous = part.review_status
     part.review_status = req.review_status
-    if req.notes:
+    if "notes" in req.model_fields_set:
         part.review_notes = req.notes
-    db.commit()
-
-    faculty_id = current_user.get("user_id", "FACULTY-001")
-    service.repo.log_audit_event(
-        actor_id=faculty_id,
-        actor_role="FACULTY",
-        action="FACULTY_REVIEWED",
-        exam_session_id=session.session_id,
-        student_id=student_id,
-        details={"review_status": req.review_status, "notes": req.notes},
+    decision = service.repo.log_audit_event(
+        actor_id=current_user["user_id"], actor_role=current_user["role"], action="FACULTY_REVIEWED",
+        exam_session_id=exam.session_id, student_id=part.student_id,
+        details={"previous_status": previous, "review_status": req.review_status,
+                 "notes": part.review_notes, "assessment_id": review_id}, commit=False,
     )
+    db.commit()
+    return {"status": "success", "review_status": req.review_status, "decision_id": decision.log_id}
 
-    return {"status": "success", "review_status": req.review_status}
 
-
-@router.delete("/{session_id}")
+@router.delete("/{session_id}", dependencies=[Depends(require_exam_access)])
 def delete_exam_session_endpoint(
     session_id: str,
     db: Session = Depends(get_db),
@@ -454,8 +472,10 @@ def delete_exam_session_endpoint(
 ):
     """Faculty permanently deletes an examination session and its associated student activity logs."""
     service = ExamSessionService(db)
-    success = service.delete_session(session_id)
-    if not success:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Exam session '{session_id}' not found.")
-    return {"status": "success", "message": f"Examination session '{session_id}' deleted successfully."}
-
+    exam = service.repo.get_by_code_or_id(session_id)
+    if exam is None:
+        raise HTTPException(status_code=404, detail="Exam session not found")
+    if service.calculate_session_status(exam) != "ENDED":
+        raise HTTPException(status_code=409, detail="End the examination before deleting its data")
+    service.repo.delete_exam_session(exam.session_id, actor=current_user)
+    return {"status": "success", "message": "Examination data deleted."}

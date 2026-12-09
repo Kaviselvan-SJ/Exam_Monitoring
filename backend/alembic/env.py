@@ -19,7 +19,7 @@ if config.config_file_name:
 target_metadata = Base.metadata
 
 # Override sqlalchemy.url with runtime settings
-config.set_main_option("sqlalchemy.url", settings.get_database_url())
+config.set_main_option("sqlalchemy.url", settings.get_database_url().replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

@@ -2,19 +2,22 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import secrets
 import time
 from typing import Any, Dict, Optional
-from fastapi import Header, HTTPException, status, Security, Depends
-from fastapi.security import APIKeyHeader, HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import HTTPException, Depends
+from datetime import timezone
+from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_, select
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from config import settings
 
-api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer_scheme = HTTPBearer(auto_error=False)
 
-SECRET_KEY = getattr(settings, "SECRET_KEY", "academic-integrity-monitoring-secret-key-2026")
+from db.session import get_db
+from models.db_models import ExamSessionDB, StaffUser, StudentExamSessionDB, Lab, LabAssignment, LEGACY_INSTITUTION
+from repositories.exam_session_repository import ExamSessionRepository
 
 
 def hash_password(password: str) -> str:
@@ -44,12 +47,14 @@ def create_auth_token(
     expires_in_seconds: int = 86400,
 ) -> str:
     """Create signed HMAC-SHA256 bearer token with payload/data and expiration."""
+    if len(settings.SECRET_KEY) < 32:
+        raise RuntimeError("SECRET_KEY must contain at least 32 characters")
     target_data = payload or data or {}
     token_dict = target_data.copy()
     token_dict["exp"] = int(time.time()) + expires_in_seconds
 
     encoded_json = base64.urlsafe_b64encode(json.dumps(token_dict).encode('utf-8')).decode('utf-8').rstrip('=')
-    signature = hmac.new(SECRET_KEY.encode('utf-8'), encoded_json.encode('utf-8'), hashlib.sha256).hexdigest()
+    signature = hmac.new(settings.SECRET_KEY.encode('utf-8'), encoded_json.encode('utf-8'), hashlib.sha256).hexdigest()
     return f"{encoded_json}.{signature}"
 
 
@@ -58,13 +63,15 @@ create_access_token = create_auth_token
 
 def decode_auth_token(token: str) -> Optional[Dict[str, Any]]:
     """Decode and verify signed HMAC-SHA256 bearer token."""
+    if len(settings.SECRET_KEY) < 32:
+        return None
     try:
         parts = token.split('.')
         if len(parts) != 2:
             return None
         encoded_json, signature = parts
         
-        expected_sig = hmac.new(SECRET_KEY.encode('utf-8'), encoded_json.encode('utf-8'), hashlib.sha256).hexdigest()
+        expected_sig = hmac.new(settings.SECRET_KEY.encode('utf-8'), encoded_json.encode('utf-8'), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(signature, expected_sig):
             return None
             
@@ -80,46 +87,99 @@ def decode_auth_token(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-async def verify_api_key(x_api_key: str = Security(api_key_header)) -> str:
-    """Authentication placeholder dependency enforcing API key presence if configured."""
-    if settings.API_KEY and settings.API_KEY != "dev-secret-api-key":
-        if not x_api_key or x_api_key != settings.API_KEY:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing X-API-Key header",
-                headers={"WWW-Authenticate": "ApiKey"},
-            )
-    return x_api_key or "unauthenticated-dev"
+def authentication_required():
+    return HTTPException(status_code=401, detail="Valid credentials required",
+                         headers={"WWW-Authenticate": "Bearer"})
 
 
-async def get_current_user(auth: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme)) -> Dict[str, Any]:
-    """Dependency verifying Bearer token and extracting user context."""
-    if not auth or not auth.credentials:
-        # In dev mode, return fallback default user if token missing
-        return {"sub": "DEV_USER", "role": "STAFF", "roll_number": "STU001", "user_id": "FACULTY-001"}
-    
-    payload = decode_auth_token(auth.credentials)
-    if not payload:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authentication token",
-        )
-    return payload
+def staff_session_marker(staff: StaffUser) -> str:
+    value = staff.last_login
+    if value is None:
+        return ""
+    return value.replace(tzinfo=timezone.utc).isoformat() if value.tzinfo is None else value.astimezone(timezone.utc).isoformat()
 
 
-async def get_current_user_optional(auth: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme)) -> Optional[Dict[str, Any]]:
-    """Dependency extracting user context if token is provided, without rejecting unauthenticated requests."""
-    if not auth or not auth.credentials:
-        return None
-    return decode_auth_token(auth.credentials)
+def authenticate_staff(token: str, db: Session) -> Dict[str, Any]:
+    claims = decode_auth_token(token)
+    if not claims or claims.get("kind") != "staff":
+        raise authentication_required()
+    staff = db.get(StaffUser, claims.get("user_id"))
+    if not staff or not staff.is_active or not staff.is_online or staff.role not in {"STAFF", "ADMIN"}:
+        raise authentication_required()
+    if not staff.last_login or claims.get("login") != staff_session_marker(staff):
+        raise authentication_required()
+    return {**claims, "role": staff.role, "institution_id": staff.institution_id, "name": staff.name, "email": staff.email}
 
 
-async def require_admin(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    """Ensure authenticated user has ADMIN role."""
-    role = str(current_user.get("role", "")).upper()
-    if role != "ADMIN":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Administrative privileges required for this action.",
-        )
+def get_current_user(auth: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+                     db: Session = Depends(get_db)) -> Dict[str, Any]:
+    if not auth:
+        raise authentication_required()
+    return authenticate_staff(auth.credentials, db)
+
+
+def require_admin(current_user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
+    if current_user["role"] != "ADMIN":
+        raise HTTPException(status_code=403, detail="Administrative privileges required")
     return current_user
+
+
+def require_legacy_admin(user: dict = Depends(require_admin)):
+    if user["institution_id"] != LEGACY_INSTITUTION:
+        raise HTTPException(status_code=404, detail="Legacy archive is unavailable")
+    return user
+
+
+def visible_labs(user: dict):
+    scope = Lab.institution_id == user["institution_id"]
+    if user["role"] == "ADMIN":
+        return scope
+    return and_(scope, Lab.lab_id.in_(select(LabAssignment.lab_id).where(
+        LabAssignment.staff_id == user["user_id"],
+    )))
+
+
+def visible_exams(user: dict):
+    scope = ExamSessionDB.institution_id == user["institution_id"]
+    if user["role"] == "ADMIN":
+        return scope
+    return and_(scope, or_(
+        ExamSessionDB.lab_id.in_(select(Lab.lab_id).where(visible_labs(user))),
+        and_(ExamSessionDB.lab_id.is_(None), ExamSessionDB.created_by_faculty_id == user["user_id"]),
+    ))
+
+
+def can_access_exam(user: dict, exam: ExamSessionDB, db: Session) -> bool:
+    return db.scalar(select(ExamSessionDB.session_id).where(
+        ExamSessionDB.session_id == exam.session_id, visible_exams(user),
+    )) is not None
+
+
+def require_exam_access(session_id: str, db: Session = Depends(get_db),
+                        user: dict = Depends(get_current_user)) -> ExamSessionDB:
+    exam = ExamSessionRepository(db).get_by_code_or_id(session_id)
+    if exam is None or not can_access_exam(user, exam, db):
+        raise HTTPException(status_code=404, detail="Exam session not found")
+    return exam
+
+
+def require_participation(auth: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+                          db: Session = Depends(get_db)) -> StudentExamSessionDB:
+    claims = decode_auth_token(auth.credentials) if auth else None
+    if not claims or claims.get("kind") != "participation":
+        raise authentication_required()
+    participation = db.get(StudentExamSessionDB, claims.get("sub"))
+    if participation is None or participation.exam_session.institution_id != participation.student.institution_id:
+        raise authentication_required()
+    return participation
+
+
+def require_capture_upload(auth: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+                           db: Session = Depends(get_db)):
+    claims = decode_auth_token(auth.credentials) if auth else None
+    if not claims or claims.get("kind") != "capture_upload" or claims.get("source") not in {"desktop", "browser"}:
+        raise authentication_required()
+    part = db.get(StudentExamSessionDB, claims.get("sub"))
+    if part is None or part.exam_session.institution_id != part.student.institution_id:
+        raise authentication_required()
+    return part, claims["source"]

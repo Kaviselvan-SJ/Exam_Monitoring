@@ -67,6 +67,9 @@ class WindowMonitor(BaseMonitor):
             logger.debug("Error getting active window info: %s", e)
             return None
 
+    def is_ready(self) -> bool:
+        return IS_WINDOWS and super().is_ready()
+
     def poll_once(self) -> None:
         """Poll foreground window state and emit event if window has changed."""
         info = self._get_active_window_info()

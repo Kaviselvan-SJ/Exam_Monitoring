@@ -17,9 +17,9 @@ class LLMReviewRequest(BaseModel):
     student_id: str
     roll_number: str
     student_name: str
-    risk_score: float
-    risk_level: str
-    ml_predicted_label: str
+    risk_score: Optional[float] = None
+    risk_level: Optional[str] = None
+    ml_predicted_label: Optional[str] = None
     indicators: List[Dict[str, Any]] = Field(default_factory=list)
     features: Dict[str, Any] = Field(default_factory=dict)
     timeline_summary: List[Dict[str, Any]] = Field(default_factory=list)
@@ -43,13 +43,20 @@ class LLMReviewResponse(BaseModel):
     limitations: List[str] = Field(default_factory=list)
     evidence_summary: Dict[str, Any] = Field(default_factory=dict)
     requires_staff_review: bool = True
-    confidence: float = 0.85
+    confidence: Optional[float] = Field(default=None, ge=0, le=1)
+    provider: str = "local_rules"
+    model: str = "evidence-review-v2"
     uncertainty: str = ""
     recommended_action: str = ""
 
 
 class LLMDecisionSupportService:
     """Secondary Decision-Support Service generating objective, evidence-based behavioral assessment for faculty proctors."""
+
+    @staticmethod
+    def provider_events(events):
+        return [{"event_id": event.get("event_id"), "timestamp": event.get("timestamp"), "event_type": event.get("event_type")}
+                for event in events]
 
     def build_verification_prompt(self, req: LLMReviewRequest) -> str:
         """Construct the standardized structured secondary evidence evaluation prompt."""
@@ -60,37 +67,37 @@ EXAM QUESTION:
 {req.exam_question or 'No specific lab question was entered by faculty for this session.'}
 
 EXAM SESSION:
-Session: {req.session_name} (Code: {req.session_code}, ID: {req.session_id})
+Current examination
 
 STUDENT:
-Candidate: {req.student_name} (Roll Number: {req.roll_number}, Student ID: {req.student_id})
+Candidate under review
 
 BEHAVIORAL TIMELINE (Chronological):
-{json.dumps(req.timeline_summary, indent=2)}
+{json.dumps(self.provider_events(req.timeline_summary), indent=2)}
 
 APPLICATION EVENTS:
-{json.dumps(req.application_events, indent=2)}
+{json.dumps(self.provider_events(req.application_events), indent=2)}
 
 BROWSER EVENTS:
-{json.dumps(req.browser_events, indent=2)}
+{json.dumps(self.provider_events(req.browser_events), indent=2)}
 
 CLIPBOARD EVENTS:
-{json.dumps(req.clipboard_events, indent=2)}
+{json.dumps(self.provider_events(req.clipboard_events), indent=2)}
 
 FILE EVENTS:
-{json.dumps(req.file_events, indent=2)}
+{json.dumps(self.provider_events(req.file_events), indent=2)}
 
 BLOCKED APPLICATION EVENTS:
-{json.dumps(req.blocked_app_events, indent=2)}
+{json.dumps(self.provider_events(req.blocked_app_events[:30]), indent=2)}
 
 BLOCKED WEBSITE EVENTS:
-{json.dumps(req.blocked_site_events, indent=2)}
+{json.dumps(self.provider_events(req.blocked_site_events[:30]), indent=2)}
 
 RULE ENGINE RESULTS:
 {json.dumps(req.indicators, indent=2)}
 
 ML RISK RESULT:
-Score: {req.risk_score:.2f} ({req.risk_level}) | Predicted Pattern: {req.ml_predicted_label}
+Score: {req.risk_score if req.risk_score is not None else "unavailable"} ({req.risk_level}) | Predicted Pattern: {req.ml_predicted_label}
 
 TASK:
 Analyze whether the observed behavioral evidence is consistent with the expected activity for completing the provided examination question.
@@ -117,26 +124,29 @@ Clearly distinguish observed evidence from interpretation.
 
         # Check for external LLM API (Gemini or OpenAI)
         gemini_api_key = os.environ.get("GEMINI_API_KEY")
-        if gemini_api_key:
+        if gemini_api_key and os.environ.get("ALLOW_EXTERNAL_AI_REVIEW") == "true":
             try:
                 review_from_api = self._call_gemini_api(prompt, gemini_api_key, req)
                 if review_from_api:
                     return review_from_api
             except Exception as e:
-                logger.warning("External LLM API call failed, falling back to evidence-grounded analyzer: %s", e)
+                logger.warning("External review unavailable (%s). Using local analysis.", type(e).__name__)
 
         # Evidence-grounded behavioral reasoning engine
         return self._generate_evidence_grounded_review(req)
 
     def _call_gemini_api(self, prompt: str, api_key: str, req: LLMReviewRequest) -> Optional[LLMReviewResponse]:
         """Call Gemini API with structured JSON output formatting."""
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
+        model = os.environ["GEMINI_MODEL"]
+        if not model or any(not (c.isascii() and (c.isalnum() or c in "-_.")) for c in model):
+            raise ValueError("Invalid GEMINI_MODEL identifier")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         schema_desc = """
 Return a valid JSON object matching this schema:
 {
   "assessment": "string",
   "observations": ["string"],
-  "relevant_events": [{"timestamp": "string", "event": "string", "significance": "string"}],
+  "relevant_events": [{"event_id": "copy the supplied event_id", "event": "string", "significance": "string"}],
   "potential_concerns": ["string"],
   "alternative_explanations": ["string"],
   "limitations": ["string"],
@@ -152,7 +162,7 @@ Return a valid JSON object matching this schema:
             "generationConfig": {"response_mime_type": "application/json"}
         }
         data = json.dumps(payload).encode("utf-8")
-        req_obj = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        req_obj = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
         with urllib.request.urlopen(req_obj, timeout=12.0) as resp:
             resp_data = json.loads(resp.read().decode("utf-8"))
             text = resp_data["candidates"][0]["content"]["parts"][0]["text"]
@@ -169,7 +179,9 @@ Return a valid JSON object matching this schema:
                 limitations=parsed.get("limitations", []),
                 evidence_summary=parsed.get("evidence_summary", {}),
                 requires_staff_review=bool(parsed.get("requires_staff_review", True)),
-                confidence=float(parsed.get("confidence", 0.85)),
+                confidence=parsed.get("confidence"),
+                provider="gemini",
+                model=resp_data.get("modelVersion") or model,
                 uncertainty=parsed.get("uncertainty", ""),
                 recommended_action=parsed.get("recommended_action", ""),
             )
@@ -198,9 +210,10 @@ Return a valid JSON object matching this schema:
             potential_concerns.append(f"Attempted execution of restricted process ({', '.join(set(app_names))}) during examination session.")
             for e in req.blocked_app_events:
                 relevant_events.append({
+                    "event_id": e.get("event_id"),
                     "timestamp": e.get("timestamp", ""),
                     "event": f"Blocked application launched: {e.get('data', {}).get('application')}",
-                    "significance": "Direct violation of examination software environment restrictions.",
+                    "significance": "Recorded detection of a process listed in the exam policy.",
                 })
 
         if blocked_sites > 0:
@@ -208,6 +221,7 @@ Return a valid JSON object matching this schema:
             potential_concerns.append(f"Attempted navigation to restricted domain ({', '.join(set(site_names))}) during session.")
             for e in req.blocked_site_events:
                 relevant_events.append({
+                    "event_id": e.get("event_id"),
                     "timestamp": e.get("timestamp", ""),
                     "event": f"Blocked domain accessed: {e.get('data', {}).get('domain')}",
                     "significance": "Navigation to restricted web resource during examination window.",
@@ -222,42 +236,38 @@ Return a valid JSON object matching this schema:
             alternative_explanations.append("Searches may represent standard API syntax references, library function signatures, or algorithm documentation checks.")
 
         if not alternative_explanations:
-            alternative_explanations.append("Candidate activity conforms to typical programming examination workflow without significant anomaly.")
+            alternative_explanations.append("The sampled telemetry may omit activities or relevant context.")
 
         # Determine assessment narrative
-        if req.risk_score >= 0.70 or indicators_count >= 2 or blocked_apps > 0 or blocked_sites > 0:
+        if (req.risk_score is not None and req.risk_score >= 0.70) or indicators_count >= 2 or blocked_apps > 0 or blocked_sites > 0:
             requires_staff_review = True
             assessment = (
                 f"Elevated behavioral signals detected for candidate {req.student_name} ({req.roll_number}) "
                 f"while attempting task: '{question_text}'. Observed activity includes {indicators_count} rule indicator triggers, "
                 f"{rapid_cp} rapid copy-paste actions, {blocked_apps} blocked process attempts, and {blocked_sites} restricted domain hits. "
-                f"ML model categorized pattern as '{req.ml_predicted_label}' with composite risk score {req.risk_score:.2f}."
+                f"ML prediction: {req.ml_predicted_label or 'unavailable'}."
             )
-            confidence = 0.88
             uncertainty = "Telemetry captures client interaction cadence and external process hooks, but does not capture student intent or external hardware."
             recommended_action = "Conduct manual faculty code diff audit and correlate student submission timeline against timestamped clipboard and search logs."
-        elif req.risk_score >= 0.35 or indicators_count == 1:
+        elif (req.risk_score is not None and req.risk_score >= 0.35) or indicators_count == 1:
             requires_staff_review = True
             assessment = (
                 f"Moderate behavioral variance recorded for candidate {req.student_name} ({req.roll_number}) "
                 f"during session '{req.session_name}'. Minor increase in window switching ({switches}) or reference lookups ({searches})."
             )
-            confidence = 0.90
             uncertainty = "Low signal noise; behavioral variance is largely consistent with legitimate problem solving."
             recommended_action = "Routine faculty review. Corroborate code structure with standard laboratory expectations."
         else:
-            requires_staff_review = False
+            requires_staff_review = True
             assessment = (
-                f"Standard behavioral activity verified for candidate {req.student_name} ({req.roll_number}). "
-                f"Candidate workflow is fully consistent with completing the assigned task: '{question_text}'."
+                "The supplied evidence contains no elevated rule findings. Capture coverage and any other evidence require staff review."
             )
-            confidence = 0.96
             uncertainty = "No anomalous behavioral indicators identified."
-            recommended_action = "Approve examination session; candidate showed standard adherence to integrity guidelines."
+            recommended_action = "Review the evidence coverage before recording a staff decision."
 
         limitations = [
             "Local telemetry does not observe physical room environment or secondary mobile device usage.",
-            "Clipboard monitoring measures character volume and timing metadata without intercepting private textual content.",
+            "Clipboard evidence in this review is limited to metadata.",
             "Final integrity evaluation is strictly reserved for authorized academic staff.",
         ]
 
@@ -290,10 +300,36 @@ Return a valid JSON object matching this schema:
             limitations=limitations,
             evidence_summary=evidence_summary,
             requires_staff_review=requires_staff_review,
-            confidence=confidence,
             uncertainty=uncertainty,
             recommended_action=recommended_action,
         )
 
 
 default_llm_service = LLMDecisionSupportService()
+
+
+
+def serialize_review(row):
+    from services.exam_session_service import as_utc
+
+    evidence = row.evidence or {}
+    return {
+        "review_id": row.review_id, "session_id": row.exam_session_id, "student_id": row.student_id,
+        "exam_question": evidence.get("exam_question"),
+        "assessment": row.assessment, "observations": evidence.get("observations", []),
+        "relevant_events": evidence.get("relevant_events", []),
+        "potential_concerns": evidence.get("potential_concerns", []),
+        "alternative_explanations": row.alternative_explanations.splitlines(),
+        "limitations": evidence.get("limitations", []), "evidence_summary": evidence.get("evidence_summary", {}),
+        "requires_staff_review": evidence.get("requires_staff_review", True),
+        "confidence": row.confidence, "uncertainty": row.uncertainty,
+        "recommended_action": row.recommended_action, "created_at": as_utc(row.created_at).isoformat(),
+        "provenance": evidence.get("provenance"), "analysis_snapshot": evidence.get("analysis_snapshot"),
+    }
+
+
+def serialize_staff_decision(row):
+    from services.exam_session_service import as_utc
+
+    return {"decision_id": row.log_id, "created_at": as_utc(row.timestamp).isoformat(),
+            "author_id": row.actor_id, **(row.details or {})}

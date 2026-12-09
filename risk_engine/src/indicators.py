@@ -27,14 +27,13 @@ def extract_behavioral_indicators(
         except (ValueError, TypeError):
             return default
 
-    # 1. AI Assistance Interaction (HIGH)
-    ext_site_count = get_val("external_site_count", 0)
-    if ml_predicted_label == "AI_ASSISTED" or (ext_site_count >= config.ai_site_count_threshold and get_val("search_count", 0) > 0):
+    ai_visits = get_val("ai_site_visit_count", 0)
+    if ai_visits >= config.ai_site_count_threshold:
         indicators.append(
             Indicator(
                 type="AI_SITE_INTERACTION",
                 severity=SeverityLevel.HIGH,
-                description=f"Interaction with AI tools detected (external site count: {int(ext_site_count)}).",
+                description=f"Recorded {int(ai_visits)} browser navigation(s) to a recognized AI service.",
             )
         )
 

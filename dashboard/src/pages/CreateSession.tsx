@@ -1,47 +1,62 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Calendar, Clock, Globe, PlusCircle, ArrowLeft } from 'lucide-react';
-import { createExamSession } from '../api/client';
+import { createExamSession, fetchLabs, requestError } from '../api/client';
+
+import { LabDirectory } from "../types";
 
 export const CreateSession: React.FC = () => {
   const navigate = useNavigate();
 
-  // Calculate current date and time defaults
-  const now = new Date();
-  const todayStr = now.toISOString().split('T')[0];
-  const startHours = String(now.getHours()).padStart(2, '0');
-  const startMinutes = String(now.getMinutes()).padStart(2, '0');
-  const initialStartTime = `${startHours}:${startMinutes}`;
+  const [query] = useSearchParams();
+  const [directory, setDirectory] = useState<LabDirectory | null>(null);
+  const [labId, setLabId] = useState(query.get('lab') ?? '');
+  const [labError, setLabError] = useState('');
+  useEffect(() => {
+    fetchLabs().then(setDirectory).catch(error => setLabError(requestError(error, 'Labs could not be loaded.')));
+  }, []);
+  const parts = (value: Date) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(value).map(part => [part.type, part.value]));
+  const now = Date.now();
+  const start = parts(new Date(now));
+  const end = parts(new Date(now + 2 * 60 * 60 * 1000));
+  const todayStr = `${start.year}-${start.month}-${start.day}`;
+  const initialStartTime = `${start.hour}:${start.minute}`;
+  const initialEndDate = `${end.year}-${end.month}-${end.day}`;
+  const initialEndTime = `${end.hour}:${end.minute}`;
 
-  const twoHoursLater = new Date(now.getTime() + 2 * 60 * 60 * 1000);
-  const initialEndDate = twoHoursLater.toISOString().split('T')[0];
-  const endHours = String(twoHoursLater.getHours()).padStart(2, '0');
-  const endMinutes = String(twoHoursLater.getMinutes()).padStart(2, '0');
-  const initialEndTime = `${endHours}:${endMinutes}`;
-
-  const [sessionName, setSessionName] = useState('Python_lab_sec2_batch1');
-  const [sessionCode, setSessionCode] = useState('Python_lab_sec2_batch1');
+  const [sessionName, setSessionName] = useState('');
+  const [sessionCode, setSessionCode] = useState('');
+  const [customCode, setCustomCode] = useState(false);
   const [examType, setExamType] = useState('Programming Lab');
-  const [description, setDescription] = useState('End Semester Practical Exam - Section 2 Batch 1');
-  const [examQuestion, setExamQuestion] = useState('Implement a Python program that reads a CSV file containing student records, computes the median and mean scores, and generates a normalized ranking distribution report.');
+  const [description, setDescription] = useState('');
+  const [examQuestion, setExamQuestion] = useState('');
   const [startDate, setStartDate] = useState(todayStr);
   const [startTime, setStartTime] = useState(initialStartTime);
   const [endDate, setEndDate] = useState(initialEndDate);
   const [endTime, setEndTime] = useState(initialEndTime);
   const [timezone] = useState('Asia/Kolkata');
-  const [blockedApplications, setBlockedApplications] = useState<string>('discord.exe, telegram.exe, code.exe, cmd.exe, powershell.exe, chrome.exe');
-  const [blockedWebsites, setBlockedWebsites] = useState<string>('youtube.com, chat.openai.com, gemini.google.com, discord.com, web.whatsapp.com, stackoverflow.com');
-  const [enforcementMode, setEnforcementMode] = useState<string>('ALERT_AND_BLOCK');
+  const [blockedApplications, setBlockedApplications] = useState<string>('');
+  const [blockedWebsites, setBlockedWebsites] = useState<string>('');
+  const [enforcementMode, setEnforcementMode] = useState<string>('ALERT_ONLY');
   const [notifyBlockedApp, setNotifyBlockedApp] = useState<boolean>(true);
   const [notifyBlockedWebsite, setNotifyBlockedWebsite] = useState<boolean>(true);
+  const [captureClipboardText, setCaptureClipboardText] = useState(false);
   const [notifyExamEnded, setNotifyExamEnded] = useState<boolean>(true);
 
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const returnPath = query.get('lab') ? '/sessions?lab=' + encodeURIComponent(query.get('lab')!) : '/sessions';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    if (`${endDate}T${endTime}` <= `${startDate}T${startTime}`) {
+      setErrorMessage('The end date and time must be after the start.');
+      return;
+    }
     setLoading(true);
 
     const appList = blockedApplications.split(',').map((s) => s.trim()).filter(Boolean);
@@ -49,9 +64,10 @@ export const CreateSession: React.FC = () => {
 
     try {
       await createExamSession({
-        session_name: sessionName,
-        session_code: sessionCode,
-        exam_type: examType,
+        lab_id: labId || undefined,
+        session_name: sessionName.trim(),
+        session_code: sessionCode.trim(),
+        exam_type: examType.trim(),
         description,
         start_date: startDate,
         start_time: startTime,
@@ -64,11 +80,12 @@ export const CreateSession: React.FC = () => {
         notify_on_blocked_app: notifyBlockedApp,
         notify_on_blocked_website: notifyBlockedWebsite,
         notify_on_exam_ended: notifyExamEnded,
+        capture_clipboard_text: captureClipboardText,
         exam_question: examQuestion,
       });
-      navigate('/sessions');
-    } catch (err: any) {
-      const msg = err.response?.data?.detail || err.message || 'Failed to create exam session.';
+      navigate(labId ? '/sessions?lab=' + encodeURIComponent(labId) : '/sessions');
+    } catch (err) {
+      const msg = requestError(err, 'Failed to create exam session.');
       setErrorMessage(msg);
     } finally {
       setLoading(false);
@@ -77,8 +94,8 @@ export const CreateSession: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', maxWidth: '800px', margin: '0 auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-        <button className="btn-secondary" onClick={() => navigate('/sessions')} style={{ padding: '8px 12px' }}>
+      <div className="workspace-heading-group">
+        <button className="btn-secondary" onClick={() => navigate(returnPath)} style={{ padding: '8px 12px' }}>
           <ArrowLeft size={16} /> Back to Sessions
         </button>
         <div>
@@ -92,25 +109,34 @@ export const CreateSession: React.FC = () => {
       </div>
 
       {errorMessage && (
-        <div style={{ padding: '14px 18px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#F87171', fontSize: '0.85rem' }}>
+        <div className="inline-error" role="alert">
           {errorMessage}
         </div>
       )}
 
-      <form className="glass-card" onSubmit={handleSubmit} style={{ padding: '32px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+      {labError && <p role="alert" className="inline-error">{labError}</p>}
+      <form className="glass-card" onSubmit={handleSubmit} style={{ padding: 'clamp(16px, 4vw, 32px)', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+        <label className="workspace-field">Laboratory
+          <select required={directory?.institution_id !== 'legacy'} value={labId} onChange={event => setLabId(event.target.value)}>
+            <option value="">{directory?.institution_id === 'legacy' ? 'Legacy unassigned exam' : 'Select an assigned lab'}</option>
+            {directory?.labs.map(lab => <option key={lab.lab_id} value={lab.lab_id}>{lab.name}</option>)}
+          </select>
+        </label>
+        <div className="workspace-columns">
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="exam-name" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Session Name / Title *
             </label>
             <input
+              id="exam-name"
+              maxLength={255}
               type="text"
               required
               className="input-field"
               value={sessionName}
               onChange={(e) => {
                 setSessionName(e.target.value);
-                setSessionCode(e.target.value.replace(/\s+/g, '_'));
+                if (!customCode) setSessionCode(e.target.value.trim().replace(/\s+/g, '_').slice(0, 64));
               }}
               placeholder="e.g. Python_lab_sec2_batch1"
               style={{ width: '100%', padding: '10px 14px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#FFF' }}
@@ -118,27 +144,31 @@ export const CreateSession: React.FC = () => {
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="exam-code" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Session Code (Unique Student Identifier) *
             </label>
             <input
+              id="exam-code"
+              maxLength={64}
               type="text"
               required
               className="input-field"
               value={sessionCode}
-              onChange={(e) => setSessionCode(e.target.value)}
+              onChange={(e) => { setCustomCode(true); setSessionCode(e.target.value); }}
               placeholder="e.g. Python_lab_sec2_batch1"
               style={{ width: '100%', padding: '10px 14px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#FFF' }}
             />
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+        <div className="workspace-columns">
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="exam-type" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Examination Type *
             </label>
             <input
+              id="exam-type"
+              maxLength={64}
               type="text"
               required
               value={examType}
@@ -159,10 +189,11 @@ export const CreateSession: React.FC = () => {
         </div>
 
         <div>
-          <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+          <label htmlFor="exam-description" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
             Description & Instructions
           </label>
           <textarea
+            id="exam-description"
             rows={2}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -172,10 +203,12 @@ export const CreateSession: React.FC = () => {
         </div>
 
         <div>
-          <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#38BDF8', marginBottom: '8px' }}>
-            Assigned Exam / Lab Question (Grounding Context for AI Behavioral Assessment) *
+          <label htmlFor="exam-question" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#38BDF8', marginBottom: '8px' }}>
+            Exam or lab question (optional)
           </label>
           <textarea
+            id="exam-question"
+            maxLength={10000}
             rows={3}
             value={examQuestion}
             onChange={(e) => setExamQuestion(e.target.value)}
@@ -184,16 +217,29 @@ export const CreateSession: React.FC = () => {
           />
         </div>
 
+        <fieldset style={{ padding: '12px 14px', border: '1px solid var(--border-card)' }}>
+          <legend>Clipboard evidence</legend>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input type="checkbox" checked={captureClipboardText}
+              onChange={event => setCaptureClipboardText(event.target.checked)} />
+            Show copied text in staff evidence
+          </label>
+          <p style={{ marginTop: 6, color: 'var(--text-secondary)', fontSize: '.85rem' }}>
+            Students see a notice before launch. Authorized staff can view and export excerpts of up to 2,000 characters.
+          </p>
+        </fieldset>
+
         <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)' }}>
             Application & Website Restrictions
           </h3>
 
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="exam-blocked-apps" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Blocked Applications (Comma-separated process names)
             </label>
             <input
+              id="exam-blocked-apps"
               type="text"
               className="input-field"
               value={blockedApplications}
@@ -204,10 +250,11 @@ export const CreateSession: React.FC = () => {
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="exam-blocked-sites" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Blocked Websites (Comma-separated domain patterns)
             </label>
             <input
+              id="exam-blocked-sites"
               type="text"
               className="input-field"
               value={blockedWebsites}
@@ -217,19 +264,20 @@ export const CreateSession: React.FC = () => {
             />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+          <div className="workspace-columns">
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+              <label htmlFor="exam-enforcement" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
                 Enforcement Mode
               </label>
               <select
+                id="exam-enforcement"
                 value={enforcementMode}
                 onChange={(e) => setEnforcementMode(e.target.value)}
-                style={{ width: '100%', padding: '10px 14px', background: '#1F2937', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '8px', color: '#FFF' }}
+                style={{ width: '100%', padding: '10px 14px', background: '#1E293B', border: '1px solid rgba(255,255,255,0.15)', borderRadius: '8px', color: '#F8FAFC', colorScheme: 'dark', cursor: 'pointer', outline: 'none' }}
               >
-                <option value="ALERT_AND_BLOCK">Alert & Block Process (Recommended)</option>
-                <option value="BLOCK">Block Process Only</option>
-                <option value="ALERT_ONLY">Alert Only (Do Not Kill Process)</option>
+                <option value="ALERT_AND_BLOCK" style={{ backgroundColor: '#1E293B', color: '#F8FAFC' }}>Alert & Block Process (Recommended)</option>
+                <option value="BLOCK" style={{ backgroundColor: '#1E293B', color: '#F8FAFC' }}>Block Process Only</option>
+                <option value="ALERT_ONLY" style={{ backgroundColor: '#1E293B', color: '#F8FAFC' }}>Alert Only (Do Not Kill Process)</option>
               </select>
             </div>
 
@@ -252,12 +300,13 @@ export const CreateSession: React.FC = () => {
             <Clock size={16} color="#8B5CF6" /> Schedule Examination Period (Indian Standard Time - IST)
           </h3>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+          <div className="workspace-columns">
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+              <label htmlFor="exam-start-date" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
                 Start Date (IST) *
               </label>
               <input
+                id="exam-start-date"
                 type="date"
                 required
                 value={startDate}
@@ -267,10 +316,11 @@ export const CreateSession: React.FC = () => {
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+              <label htmlFor="exam-start-time" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
                 Start Time (IST) *
               </label>
               <input
+                id="exam-start-time"
                 type="time"
                 required
                 value={startTime}
@@ -280,12 +330,13 @@ export const CreateSession: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+          <div className="workspace-columns">
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+              <label htmlFor="exam-end-date" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
                 End Date (IST) *
               </label>
               <input
+                id="exam-end-date"
                 type="date"
                 required
                 value={endDate}
@@ -295,10 +346,11 @@ export const CreateSession: React.FC = () => {
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+              <label htmlFor="exam-end-time" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
                 End Time (IST) *
               </label>
               <input
+                id="exam-end-time"
                 type="time"
                 required
                 value={endTime}
@@ -309,11 +361,11 @@ export const CreateSession: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '12px' }}>
-          <button type="button" className="btn-secondary" onClick={() => navigate('/sessions')}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '12px', marginTop: '12px' }}>
+          <button type="button" className="btn-secondary" onClick={() => navigate(returnPath)}>
             Cancel
           </button>
-          <button type="submit" className="btn-primary" disabled={loading} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button type="submit" className="btn-primary" disabled={loading || !directory || (directory.institution_id !== "legacy" && !labId)} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <PlusCircle size={16} /> {loading ? 'Publishing Session...' : 'Create & Publish Session'}
           </button>
         </div>

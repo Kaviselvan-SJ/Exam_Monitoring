@@ -12,7 +12,7 @@ A Manifest V3 browser extension built with **TypeScript** for capturing exam ses
   - Page contents or DOM nodes
   - Private messages
   - Arbitrary browsing outside authorized examination session
-- **Explicit Enable/Disable Switch**: Monitoring is **OFF by default**. Telemetry is transmitted ONLY when active examination monitoring is explicitly toggled ON by the student.
+- **Browser pairing**: Monitoring begins after the student pairs the extension with an active exam. The popup shows connection status, delivered events, and a Disconnect browser button.
 
 ---
 
@@ -34,4 +34,4 @@ npm test
 2. Enable **Developer mode** toggle in the top-right corner.
 3. Click **Load unpacked**.
 4. Select the `d:\Exam_Monitoring\browser-extension` folder.
-5. Click the extension icon in the browser toolbar, enter your Student ID and Session ID, and toggle **Monitoring ACTIVE**.
+5. Click the extension icon, paste the pairing credential from the Windows exam client, and select **Pair browser**. Open **Exam server settings** if your proctor provides a different events endpoint.

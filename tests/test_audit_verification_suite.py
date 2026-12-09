@@ -14,157 +14,61 @@ if backend_app_dir not in sys.path:
 from main import app
 from db.session import get_db, SessionLocal
 from models.db_models import StaffUser, ExamSessionDB, Student, StudentExamSessionDB, EventDB, LLMReviewDB
-from utils.security import hash_password, create_auth_token
+from utils.security import hash_password
+from online_test_support import staff_headers, join_student, telemetry_headers
 
-client = TestClient(app)
+@pytest.fixture
+def client(online_client):
+    online_client.headers.update(staff_headers(online_client))
+    return online_client
 
 
 # =====================================================================
 # TEST 1: Real-time Blocked App & Website WebSocket Notifications
 # =====================================================================
 
-class MockWebSocket:
-    """Mock WebSocket for testing broadcast routing and message receipt."""
-    def __init__(self):
-        self.sent_messages = []
+def test_realtime_blocked_app_and_website_websocket_notifications(client):
+    from test_online_security import create_exam
 
-    async def accept(self):
-        pass
+    exam = create_exam(client, client.headers)
+    joined = join_student(client, exam, uuid.uuid4().hex)
+    student_id = joined.json()["student_id"]
+    protocols = ["exam-monitoring", client.headers["Authorization"].split()[1]]
+    url = "/api/v1/ws/notifications"
 
-    async def send_text(self, text: str):
-        self.sent_messages.append(json.loads(text))
+    def send_event(kind, source, data):
+        response = client.post("/api/v1/events", headers=telemetry_headers(joined), json={
+            "event_id": uuid.uuid4().hex, "session_id": exam, "student_id": student_id,
+            "timestamp": datetime.now(timezone.utc).isoformat(), "event_type": kind,
+            "source": source, "data": data,
+        })
+        assert response.status_code == 201
 
-
-def test_realtime_blocked_app_and_website_websocket_notifications():
-    """Verify WebSocket handshake, broadcast routing, CRITICAL severity, and payload integrity
-
-    for BLOCKED_APPLICATION_DETECTED and BLOCKED_WEBSITE_ACCESS events.
-    """
-    from routers.websocket import notifier_manager
-    import asyncio
-
-    suffix = uuid.uuid4().hex[:6]
-    session_code = f"WS_NOTIF_{suffix}"
-
-    # 1. Verify WebSocket Handshake (Connect & Ping/Pong)
-    with client.websocket_connect("/api/v1/ws/notifications") as ws:
+    with client.websocket_connect(f"{url}?session_id={exam}", subprotocols=protocols) as ws:
+        assert ws.receive_json()["type"] == "scope"
+        assert ws.receive_json()["type"] == "checkpoint"
         ws.send_text("ping")
-        pong_data = json.loads(ws.receive_text())
-        assert pong_data["type"] == "pong"
+        assert ws.receive_json()["type"] == "pong"
+        send_event("BLOCKED_APPLICATION_DETECTED", "process_monitor", {"application": "discord.exe"})
+        alert = ws.receive_json()
+        assert alert["event_type"] == "BLOCKED_APPLICATION_DETECTED"
+        assert alert["severity"] == "CRITICAL"
+        assert alert["student_id"] == student_id
 
-    # 2. Create active exam session
-    create_resp = client.post(
-        "/api/v1/exam-sessions",
-        json={
-            "session_name": f"WS Test Session {suffix}",
-            "session_code": session_code,
-            "exam_type": "Programming Lab",
-            "start_date": "2026-01-01",
-            "start_time": "12:00 AM",
-            "end_date": "2026-12-31",
-            "end_time": "11:59 PM",
-            "blocked_applications": ["discord.exe", "telegram.exe"],
-            "blocked_websites": ["chatgpt.com", "gemini.google.com"],
-        },
-    )
-    assert create_resp.status_code == 201
-    session_id = create_resp.json()["session_id"]
-
-    # 3. Student joins session
-    join_resp = client.post(
-        "/api/v1/auth/student/login",
-        json={
-            "session_id": session_code,
-            "roll_number": f"23WS_{suffix}",
-            "name": f"Student WS {suffix}",
-        },
-    )
-    assert join_resp.status_code == 200
-    student_id = join_resp.json()["student_id"]
-
-    # 4. Attach mock WebSocket listeners (Session subscriber, Global listener, Unrelated session)
-    ws_session = MockWebSocket()
-    ws_global = MockWebSocket()
-    ws_other = MockWebSocket()
-
-    asyncio.run(notifier_manager.connect(ws_session, session_id))
-    asyncio.run(notifier_manager.connect(ws_global, None))
-    asyncio.run(notifier_manager.connect(ws_other, "OTHER_UNRELATED_SESSION"))
-
-    try:
-        # 5. Ingest Blocked Application Event
-        app_event = {
-            "event_id": f"EVT-BLOCKED-APP-{suffix}",
-            "session_id": session_id,
-            "student_id": student_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "event_type": "BLOCKED_APPLICATION_DETECTED",
-            "source": "process_monitor",
-            "data": {
-                "process_name": "discord.exe",
-                "process_id": 14208,
-                "window_title": "Discord #exam-cheat",
-                "is_blocked": True,
-            },
-        }
-        ingest_app_resp = client.post("/api/v1/events", json=app_event)
-        assert ingest_app_resp.status_code == 201
-
-        # Assert session subscriber received the alert immediately
-        assert len(ws_session.sent_messages) == 1
-        msg1 = ws_session.sent_messages[-1]
-        assert msg1["event_type"] == "BLOCKED_APPLICATION_DETECTED"
-        assert msg1["severity"] == "CRITICAL"
-        assert msg1["session_id"] == session_id
-        assert msg1["student_id"] == student_id
-        assert msg1["roll_number"] == f"23WS_{suffix}"
-        assert msg1["data"]["process_name"] == "discord.exe"
-
-        # Assert global faculty dashboard listener also received the alert
-        assert len(ws_global.sent_messages) == 1
-        assert ws_global.sent_messages[-1]["event_type"] == "BLOCKED_APPLICATION_DETECTED"
-
-        # Assert unrelated session listener did NOT receive the alert
-        assert len(ws_other.sent_messages) == 0
-
-        # 6. Ingest Blocked Website Event
-        web_event = {
-            "event_id": f"EVT-BLOCKED-WEB-{suffix}",
-            "session_id": session_id,
-            "student_id": student_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "event_type": "BLOCKED_WEBSITE_ACCESS",
-            "source": "browser_extension",
-            "data": {
-                "url": "https://chatgpt.com/c/lab-help",
-                "domain": "chatgpt.com",
-                "title": "ChatGPT - Lab Assistance",
-                "is_blocked": True,
-            },
-        }
-        ingest_web_resp = client.post("/api/v1/events", json=web_event)
-        assert ingest_web_resp.status_code == 201
-
-        assert len(ws_session.sent_messages) == 2
-        msg2 = ws_session.sent_messages[-1]
-        assert msg2["event_type"] == "BLOCKED_WEBSITE_ACCESS"
-        assert msg2["severity"] == "CRITICAL"
-        assert msg2["data"]["domain"] == "chatgpt.com"
-
-        assert len(ws_global.sent_messages) == 2
-        assert len(ws_other.sent_messages) == 0
-
-    finally:
-        notifier_manager.disconnect(ws_session)
-        notifier_manager.disconnect(ws_global)
-        notifier_manager.disconnect(ws_other)
+    send_event("BLOCKED_WEBSITE_ACCESS", "browser_extension", {"domain": "example.org"})
+    with client.websocket_connect(f"{url}?after={alert['cursor']}", subprotocols=protocols) as ws:
+        assert ws.receive_json()["type"] == "scope"
+        replayed = ws.receive_json()
+        assert replayed["event_type"] == "BLOCKED_WEBSITE_ACCESS"
+        assert replayed["data"]["domain"] == "example.org"
+        assert int(replayed["cursor"]) > int(alert["cursor"])
 
 
 # =====================================================================
 # TEST 2: AI-Assisted Behavioral Secondary Assessment
 # =====================================================================
 
-def test_ai_assisted_behavioral_assessment_grounding_and_persistence():
+def test_ai_assisted_behavioral_assessment_grounding_and_persistence(client):
     """Verify AI behavioral assessment uses assigned exam question from DB,
 
     gathers telemetry events, produces structured response, and persists to LLMReviewDB.
@@ -183,9 +87,9 @@ def test_ai_assisted_behavioral_assessment_grounding_and_persistence():
             "session_name": f"Concurrency Lab {suffix}",
             "session_code": session_code,
             "exam_type": "Practical Exam",
-            "start_date": "2026-01-01",
+            "start_date": "2020-01-01",
             "start_time": "12:00 AM",
-            "end_date": "2026-12-31",
+            "end_date": "2098-12-31",
             "end_time": "11:59 PM",
             "exam_question": assigned_question,
             "blocked_applications": ["discord.exe"],
@@ -197,14 +101,7 @@ def test_ai_assisted_behavioral_assessment_grounding_and_persistence():
     assert create_resp.json()["exam_question"] == assigned_question
 
     # 2. Student joins
-    join_resp = client.post(
-        "/api/v1/auth/student/login",
-        json={
-            "session_id": session_code,
-            "roll_number": f"23LLM_{suffix}",
-            "name": f"Alice Developer {suffix}",
-        },
-    )
+    join_resp = join_student(client, session_code, f"23LLM_{suffix}", f"Alice Developer {suffix}")
     assert join_resp.status_code == 200
     student_id = join_resp.json()["student_id"]
 
@@ -221,6 +118,7 @@ def test_ai_assisted_behavioral_assessment_grounding_and_persistence():
     for idx, (ev_type, src, data) in enumerate(telemetry):
         client.post(
             "/api/v1/events",
+            headers=telemetry_headers(join_resp),
             json={
                 "event_id": f"EVT-LLM-{suffix}-{idx}",
                 "session_id": session_id,
@@ -245,7 +143,8 @@ def test_ai_assisted_behavioral_assessment_grounding_and_persistence():
     assert "alternative_explanations" in review and len(review["alternative_explanations"]) >= 1
     assert "limitations" in review or "uncertainty" in review
     assert "recommended_action" in review
-    assert 0.0 <= review["confidence"] <= 1.0
+    assert review["confidence"] is None
+    assert review["provenance"]["provider"] == "local_rules"
     assert "evidence_summary" in review
     assert review["evidence_summary"]["total_events_analyzed"] >= 6
     assert review["evidence_summary"]["blocked_application_violations"] >= 1
@@ -262,7 +161,7 @@ def test_ai_assisted_behavioral_assessment_grounding_and_persistence():
 # TEST 3: Staff Authentication, Presence Heartbeat, Logout & Scoping
 # =====================================================================
 
-def test_staff_authentication_presence_and_scoped_sessions():
+def test_staff_authentication_presence_and_scoped_sessions(client):
     """Verify staff login with hashed password, online tracking, heartbeat, logout,
 
     and role-scoped session filtering (staff sees own, admin sees all).
@@ -317,9 +216,9 @@ def test_staff_authentication_presence_and_scoped_sessions():
             "session_name": f"My Specific Session {suffix}",
             "session_code": my_sess_code,
             "exam_type": "Quiz",
-            "start_date": "2026-01-01",
+            "start_date": "2020-01-01",
             "start_time": "12:00 AM",
-            "end_date": "2026-12-31",
+            "end_date": "2098-12-31",
             "end_time": "11:59 PM",
         },
         headers={"Authorization": f"Bearer {staff_token}"},
@@ -333,12 +232,12 @@ def test_staff_authentication_presence_and_scoped_sessions():
             "session_name": f"Other Faculty Session {suffix}",
             "session_code": other_sess_code,
             "exam_type": "Quiz",
-            "start_date": "2026-01-01",
+            "start_date": "2020-01-01",
             "start_time": "12:00 AM",
-            "end_date": "2026-12-31",
+            "end_date": "2098-12-31",
             "end_time": "11:59 PM",
         },
-        # Without this staff's token (uses default FACULTY-001)
+        # The fixture client belongs to another staff member.
     )
 
     # 6. Scoped query: As STAFF, list_exam_sessions should only return sessions created by this staff
@@ -353,7 +252,7 @@ def test_staff_authentication_presence_and_scoped_sessions():
     assert other_sess_code not in scoped_codes
 
     # 7. As ADMIN, list_exam_sessions returns all sessions
-    admin_token = create_auth_token({"sub": "admin", "role": "ADMIN", "user_id": "ADMIN-001"})
+    admin_token = staff_headers(client, role="ADMIN")["Authorization"].split()[1]
     admin_list_resp = client.get(
         "/api/v1/exam-sessions",
         headers={"Authorization": f"Bearer {admin_token}"},
@@ -376,11 +275,11 @@ def test_staff_authentication_presence_and_scoped_sessions():
 # TEST 4: Overall Admin Dashboard & Staff Management API
 # =====================================================================
 
-def test_admin_dashboard_metrics_and_role_protection():
+def test_admin_dashboard_metrics_and_role_protection(client):
     """Verify admin dashboard returns comprehensive metrics and enforces ADMIN role."""
     suffix = uuid.uuid4().hex[:6]
-    admin_token = create_auth_token({"sub": "admin", "role": "ADMIN", "user_id": "ADMIN-001"})
-    staff_token = create_auth_token({"sub": "staff", "role": "STAFF", "user_id": "STAFF-999"})
+    admin_token = staff_headers(client, role="ADMIN")["Authorization"].split()[1]
+    staff_token = staff_headers(client)["Authorization"].split()[1]
 
     # 1. Non-admin access should be rejected with 403 Forbidden
     forbidden_resp = client.get(
@@ -445,7 +344,7 @@ def test_admin_dashboard_metrics_and_role_protection():
 # TEST 5: Rule-Based Risk Engine Verification & Student Isolation
 # =====================================================================
 
-def test_rule_based_risk_engine_verification_and_student_isolation():
+def test_rule_based_risk_engine_verification_and_student_isolation(client):
     """Verify deterministic scoring across indicators and complete student isolation."""
     suffix = uuid.uuid4().hex[:6]
     session_code = f"RULE_ENG_{suffix}"
@@ -457,9 +356,9 @@ def test_rule_based_risk_engine_verification_and_student_isolation():
             "session_name": f"Risk Rule Verification {suffix}",
             "session_code": session_code,
             "exam_type": "Programming Lab",
-            "start_date": "2026-01-01",
+            "start_date": "2020-01-01",
             "start_time": "12:00 AM",
-            "end_date": "2026-12-31",
+            "end_date": "2098-12-31",
             "end_time": "11:59 PM",
             "blocked_applications": ["discord.exe"],
             "blocked_websites": ["chegg.com"],
@@ -467,15 +366,13 @@ def test_rule_based_risk_engine_verification_and_student_isolation():
     )
 
     # 2. Student A (Clean student)
-    join_a = client.post(
-        "/api/v1/auth/student/login",
-        json={"session_id": session_code, "roll_number": f"23CLEAN_{suffix}", "name": "Clean Student"},
-    )
+    join_a = join_student(client, session_code, f"23CLEAN_{suffix}", "Clean Student")
     student_a_id = join_a.json()["student_id"]
 
     # Ingest only benign events for Student A
     client.post(
         "/api/v1/events",
+        headers=telemetry_headers(join_a),
         json={
             "event_id": f"EVT-A1-{suffix}",
             "session_id": session_code,
@@ -488,10 +385,7 @@ def test_rule_based_risk_engine_verification_and_student_isolation():
     )
 
     # 3. Student B (Violating student)
-    join_b = client.post(
-        "/api/v1/auth/student/login",
-        json={"session_id": session_code, "roll_number": f"23VIOL_{suffix}", "name": "Violating Student"},
-    )
+    join_b = join_student(client, session_code, f"23VIOL_{suffix}", "Violating Student")
     student_b_id = join_b.json()["student_id"]
 
     # Ingest multiple violation events for Student B
@@ -503,6 +397,7 @@ def test_rule_based_risk_engine_verification_and_student_isolation():
     for idx, (evt, src, data) in enumerate(violation_events):
         client.post(
             "/api/v1/events",
+            headers=telemetry_headers(join_b),
             json={
                 "event_id": f"EVT-B{idx}-{suffix}",
                 "session_id": session_code,
@@ -533,3 +428,175 @@ def test_rule_based_risk_engine_verification_and_student_isolation():
     assert part_b["events_count"] == 3
     assert part_a["risk_level"] in ("LOW", "CLEAR")
     assert part_b["risk_level"] == "HIGH"
+
+
+# =====================================================================
+# TEST 6: Event Ingestion Idempotency & Duplicate Prevention
+# =====================================================================
+
+def test_event_ingestion_idempotency_duplicate_handling(client):
+    """Verify duplicate event submissions are handled idempotently without throwing 500 error."""
+    suffix = uuid.uuid4().hex[:6]
+    session_code = f"IDEM_{suffix}"
+    event_id = f"EVT-IDEM-{suffix}"
+
+    # 1. Create exam session
+    create_resp = client.post(
+        "/api/v1/exam-sessions",
+        json={
+            "session_name": f"Idempotency Session {suffix}",
+            "session_code": session_code,
+            "exam_type": "Programming Lab",
+            "start_date": "2020-01-01",
+            "start_time": "12:00 AM",
+            "end_date": "2098-12-31",
+            "end_time": "11:59 PM",
+        },
+    )
+    assert create_resp.status_code == 201
+
+    payload = {
+        "event_id": event_id,
+        "session_id": session_code,
+        "student_id": f"23IDEM_{suffix}",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "event_type": "PROCESS_STARTED",
+        "source": "windows_agent",
+        "data": {"process_name": "python.exe"},
+    }
+
+    joined = join_student(client, session_code, payload["student_id"])
+    # 2. First submission -> status: success, code: 201
+    resp1 = client.post("/api/v1/events", json=payload, headers=telemetry_headers(joined))
+    assert resp1.status_code == 201
+    assert resp1.json()["status"] == "success"
+    assert resp1.json()["event_id"] == event_id
+
+    # 3. Duplicate submission -> handled idempotently, code: 201, status: duplicate (no 500 IntegrityError)
+    resp2 = client.post("/api/v1/events", json=payload, headers=telemetry_headers(joined))
+    assert resp2.status_code == 201
+    assert resp2.json()["status"] == "duplicate"
+    assert resp2.json()["event_id"] == event_id
+
+
+# =====================================================================
+# TEST 7: AI Assessment with Custom Question & Mock LLM Provider
+# =====================================================================
+
+def test_ai_assessment_custom_question_and_mock_provider(client, monkeypatch):
+    """Verify AI assessment accepts custom question in request body and works with mock provider."""
+    suffix = uuid.uuid4().hex[:6]
+    session_code = f"MOCK_LLM_{suffix}"
+
+    # 1. Create session without question
+    create_resp = client.post(
+        "/api/v1/exam-sessions",
+        json={
+            "session_name": f"Mock LLM Session {suffix}",
+            "session_code": session_code,
+            "exam_type": "Programming Lab",
+            "start_date": "2020-01-01",
+            "start_time": "12:00 AM",
+            "end_date": "2098-12-31",
+            "end_time": "11:59 PM",
+        },
+    )
+    assert create_resp.status_code == 201
+    session_id = create_resp.json()["session_id"]
+
+    # 2. Student joins
+    join_resp = join_student(client, session_code, f"23LLM_{suffix}", f"Student Mock {suffix}")
+    assert join_resp.status_code == 200
+    student_id = join_resp.json()["student_id"]
+
+    assert client.post("/api/v1/events", headers=telemetry_headers(join_resp), json={
+        "event_id": f"MOCK-OBS-{suffix}", "session_id": session_id, "student_id": student_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(), "event_type": "WINDOW_ACTIVE",
+        "source": "window_monitor", "data": {"process_name": "editor.exe"},
+    }).status_code == 201
+    # 3. Exercise the external provider adapter with a stub HTTP response.
+    import io
+
+    custom_question = "Implement Dijkstra's shortest path algorithm using a min-heap in Python."
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "test-model")
+    monkeypatch.setenv("ALLOW_EXTERNAL_AI_REVIEW", "true")
+
+    def mock_response(request, timeout):
+        provider_input = json.loads(request.data)["contents"][0]["parts"][0]["text"]
+        assert custom_question in provider_input
+        assert f"MOCK-OBS-{suffix}" in provider_input
+        assert f"Student Mock {suffix}" not in provider_input
+        assert "editor.exe" not in provider_input
+        result = json.dumps({"assessment": "Deterministic simulated assessment", "confidence": 0.99})
+        return io.BytesIO(json.dumps({"modelVersion": "test-model-001", "candidates": [
+            {"content": {"parts": [{"text": result}]}}
+        ]}).encode())
+
+    monkeypatch.setattr("services.llm_service.urllib.request.urlopen", mock_response)
+    url = f"/api/v1/exam-sessions/{session_id}/students/{student_id}/llm-review"
+    review_resp = client.post(url, json={"exam_question": custom_question})
+    assert review_resp.status_code == 200
+    data = review_resp.json()
+    assert data["exam_question"] == custom_question
+    assert data["assessment"] == "Deterministic simulated assessment"
+    assert data["confidence"] == 0.99
+    assert data["provenance"]["provider"] == "gemini"
+    assert data["provenance"]["model"] == "test-model-001"
+
+    stored = client.get(url).json()
+    assert stored["exam_question"] == custom_question
+    assert stored["assessment"] == data["assessment"]
+
+
+
+
+# =====================================================================
+# TEST 9: Exam Session Lifecycle Boundary Validations
+# =====================================================================
+
+def test_exam_session_validation_boundary_conditions(client):
+    """Verify session creation rejects end time before start time, and student cannot join concluded or upcoming sessions."""
+    suffix = uuid.uuid4().hex[:6]
+
+    # End time before start time must return 400
+    invalid_resp = client.post(
+        "/api/v1/exam-sessions",
+        json={
+            "session_name": f"Invalid Window {suffix}",
+            "session_code": f"INV_{suffix}",
+            "exam_type": "Lab",
+            "start_date": "2026-08-20",
+            "start_time": "10:00 AM",
+            "end_date": "2026-08-20",
+            "end_time": "09:00 AM",  # Earlier than start!
+            "timezone": "Asia/Kolkata",
+        },
+    )
+    assert invalid_resp.status_code == 400
+    assert "end time must be after start time" in invalid_resp.json()["detail"].lower()
+
+    # Session in future (Upcoming)
+    future_code = f"FUT_{suffix}"
+    fut_resp = client.post(
+        "/api/v1/exam-sessions",
+        json={
+            "session_name": f"Future Exam {suffix}",
+            "session_code": future_code,
+            "exam_type": "Lab",
+            "start_date": "2099-01-01",
+            "start_time": "10:00 AM",
+            "end_date": "2099-01-01",
+            "end_time": "12:00 PM",
+            "timezone": "Asia/Kolkata",
+        },
+    )
+    assert fut_resp.status_code == 201
+
+    # Student cannot join upcoming session
+    fut_join = client.post(
+        "/api/v1/auth/student/login",
+        json={"session_id": future_code, "roll_number": f"23FUT_{suffix}", "name": "Early Student"},
+    )
+    assert fut_join.status_code == 400
+    assert "not started yet" in fut_join.json()["detail"].lower()

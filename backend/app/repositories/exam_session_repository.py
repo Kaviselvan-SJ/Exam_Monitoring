@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import select, update, delete
 
 from models.db_models import (
@@ -13,6 +13,8 @@ from models.db_models import (
     PredictionDB,
     LLMReviewDB,
     AuditLogDB,
+    ExamNotification,
+    LEGACY_INSTITUTION,
 )
 
 
@@ -33,6 +35,8 @@ class ExamSessionRepository:
         timezone_str: str,
         faculty_id: str,
         status: str = "UPCOMING",
+        institution_id: str = LEGACY_INSTITUTION,
+        lab_id: Optional[str] = None,
         exam_question: Optional[str] = None,
         blocked_applications: Optional[List[str]] = None,
         blocked_websites: Optional[List[str]] = None,
@@ -40,6 +44,7 @@ class ExamSessionRepository:
         notify_on_blocked_app: bool = True,
         notify_on_blocked_website: bool = True,
         notify_on_exam_ended: bool = True,
+        capture_clipboard_text: bool = False,
     ) -> ExamSessionDB:
         session_id = f"SESS-{uuid.uuid4().hex[:12].upper()}"
         session = ExamSessionDB(
@@ -53,13 +58,14 @@ class ExamSessionRepository:
             end_time=end_time,
             timezone=timezone_str,
             status=status,
-            created_by_faculty_id=faculty_id,
+            created_by_faculty_id=faculty_id, institution_id=institution_id, lab_id=lab_id,
             blocked_applications=blocked_applications or [],
             blocked_websites=blocked_websites or [],
             enforcement_mode=enforcement_mode,
             notify_on_blocked_app=notify_on_blocked_app,
             notify_on_blocked_website=notify_on_blocked_website,
             notify_on_exam_ended=notify_on_exam_ended,
+            capture_clipboard_text=capture_clipboard_text,
         )
         self.db.add(session)
         self.db.commit()
@@ -85,9 +91,12 @@ class ExamSessionRepository:
     def update_session_status(
         self, session_id: str, status: str, ended_by: Optional[str] = None, end_reason: Optional[str] = None
     ) -> Optional[ExamSessionDB]:
-        session = self.get_by_code_or_id(session_id)
+        session = self.db.scalar(select(ExamSessionDB).where(ExamSessionDB.session_id == session_id)
+                                 .with_for_update().execution_options(populate_existing=True))
         if not session:
             return None
+        if session.status in ("ENDED", "CANCELLED"):
+            return session
         session.status = status
         if status in ("ENDED", "CANCELLED"):
             session.actual_end_time = datetime.now(timezone.utc)
@@ -95,12 +104,26 @@ class ExamSessionRepository:
                 session.ended_by = ended_by
             if end_reason:
                 session.end_reason = end_reason
+            if ended_by:
+                self.db.add(AuditLogDB(
+                    log_id=f"AUD-{uuid.uuid4().hex[:12].upper()}",
+                    actor_id=ended_by, actor_role="FACULTY", action="FACULTY_TERMINATED_SESSION",
+                    exam_session_id=session_id, details={"reason": end_reason},
+                ))
+        if status == "ENDED" and session.notify_on_exam_ended:
+            from services.notifications import enqueue_notification
+
+            enqueue_notification(self.db, session, {
+                "event_type": "EXAM_ENDED", "session_id": session.session_id, "severity": "MEDIUM",
+                "timestamp": session.actual_end_time.isoformat(), "source": "server",
+                "data": {"reason": end_reason or "Completed"},
+            })
         self.db.commit()
         self.db.refresh(session)
         return session
 
     def get_or_create_student(self, roll_number: str, name: str, password: Optional[str] = None) -> Student:
-        stmt = select(Student).where(Student.roll_number == roll_number)
+        stmt = select(Student).where(Student.roll_number == roll_number, Student.institution_id == LEGACY_INSTITUTION)
         student = self.db.execute(stmt).scalar_one_or_none()
         if not student:
             student_id = f"STU-{roll_number.replace('-', '').upper()}"
@@ -108,20 +131,26 @@ class ExamSessionRepository:
                 student_id=student_id,
                 roll_number=roll_number,
                 name=name,
-                hashed_password=password,
+                hashed_password=None,
             )
             self.db.add(student)
             self.db.commit()
             self.db.refresh(student)
         return student
 
-    def enroll_student_in_session(self, exam_session_id: str, student_id: str) -> StudentExamSessionDB:
+    def enroll_student_in_session(self, exam_session_id: str, student_id: str, *, joined: bool = True) -> StudentExamSessionDB:
+        exam = self.db.get(ExamSessionDB, exam_session_id)
+        student = self.db.get(Student, student_id)
+        if exam is None or student is None or exam.institution_id != student.institution_id:
+            raise ValueError("Student and exam must belong to the same institution")
         stmt = select(StudentExamSessionDB).where(
             StudentExamSessionDB.exam_session_id == exam_session_id,
             StudentExamSessionDB.student_id == student_id,
         )
         existing = self.db.execute(stmt).scalar_one_or_none()
         if existing:
+            if not joined or existing.submitted_at:
+                return existing
             existing.monitoring_status = "MONITORING"
             existing.last_heartbeat = datetime.now(timezone.utc)
             self.db.commit()
@@ -136,8 +165,8 @@ class ExamSessionRepository:
             student_id=student_id,
             monitoring_session_id=monitoring_session_id,
             login_time=datetime.now(timezone.utc),
-            monitoring_status="MONITORING",
-            last_heartbeat=datetime.now(timezone.utc),
+            monitoring_status="MONITORING" if joined else "NOT_JOINED",
+            last_heartbeat=datetime.now(timezone.utc) if joined else None,
         )
         self.db.add(participation)
         self.db.commit()
@@ -154,34 +183,18 @@ class ExamSessionRepository:
         return participation
 
     def get_students_for_session(self, exam_session_id: str) -> List[StudentExamSessionDB]:
-        stmt = select(StudentExamSessionDB).where(StudentExamSessionDB.exam_session_id == exam_session_id)
+        stmt = select(StudentExamSessionDB).options(joinedload(StudentExamSessionDB.student)).where(StudentExamSessionDB.exam_session_id == exam_session_id)
         return list(self.db.execute(stmt).scalars().all())
 
     def get_student_session(self, exam_session_id: str, student_id: str) -> Optional[StudentExamSessionDB]:
-        # 1. Direct match
-        stmt = select(StudentExamSessionDB).where(
+        stmt = select(StudentExamSessionDB).join(Student).join(ExamSessionDB).options(
+            joinedload(StudentExamSessionDB.student)
+        ).where(
             StudentExamSessionDB.exam_session_id == exam_session_id,
-            (StudentExamSessionDB.student_id == student_id) |
-            (StudentExamSessionDB.student_id == f"STU-{student_id.replace('-', '').upper()}")
-        )
-        part = self.db.execute(stmt).scalars().first()
-        if part:
-            return part
-
-        # 2. Match via Student table (roll_number or student_id)
-        student_stmt = select(Student).where(
-            (Student.student_id == student_id) | (Student.roll_number == student_id)
-        )
-        student = self.db.execute(student_stmt).scalar_one_or_none()
-        if student:
-            stmt = select(StudentExamSessionDB).where(
-                StudentExamSessionDB.exam_session_id == exam_session_id,
-                StudentExamSessionDB.student_id == student.student_id,
-            )
-            return self.db.execute(stmt).scalars().first()
-
-        return None
-
+            Student.institution_id == ExamSessionDB.institution_id,
+            (Student.student_id == student_id) | (Student.roll_number == student_id),
+        ).order_by((Student.student_id == student_id).desc())
+        return self.db.scalars(stmt).first()
 
     def log_audit_event(
         self,
@@ -191,6 +204,7 @@ class ExamSessionRepository:
         exam_session_id: Optional[str] = None,
         student_id: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
+        *, commit: bool = True,
     ) -> AuditLogDB:
         log_id = f"AUD-{uuid.uuid4().hex[:12].upper()}"
         log_entry = AuditLogDB(
@@ -203,17 +217,29 @@ class ExamSessionRepository:
             details=details or {},
         )
         self.db.add(log_entry)
-        self.db.commit()
+        if commit:
+            self.db.commit()
         return log_entry
 
-    def delete_exam_session(self, exam_session_id: str) -> bool:
+    def delete_exam_session(self, exam_session_id: str, *, actor: Optional[dict] = None) -> bool:
         session = self.get_by_code_or_id(exam_session_id)
         if not session:
             return False
 
         self.db.execute(delete(EventDB).where(EventDB.exam_session_id == session.session_id))
         self.db.execute(delete(StudentExamSessionDB).where(StudentExamSessionDB.exam_session_id == session.session_id))
-        self.db.execute(delete(AuditLogDB).where(AuditLogDB.exam_session_id == session.session_id))
+        if actor:
+            for prior in self.db.scalars(select(AuditLogDB).where(
+                AuditLogDB.exam_session_id == session.session_id,
+                AuditLogDB.action == "FACULTY_REVIEWED",
+            )):
+                prior.details = {key: value for key, value in (prior.details or {}).items() if key != "notes"}
+            self.db.add(AuditLogDB(
+                log_id=f"AUD-{uuid.uuid4().hex[:12].upper()}",
+                actor_id=actor["user_id"], actor_role=actor["role"],
+                action="EXAM_DATA_DELETED", exam_session_id=session.session_id, details={},
+            ))
+        self.db.execute(delete(ExamNotification).where(ExamNotification.exam_session_id == session.session_id))
         self.db.delete(session)
         self.db.commit()
         return True
@@ -225,27 +251,11 @@ class ExamSessionRepository:
         assessment: str,
         evidence: Dict[str, Any],
         alternative_explanations: str,
-        confidence: float,
+        confidence: Optional[float],
         uncertainty: str,
         recommended_action: str,
+        *, commit: bool = True,
     ) -> LLMReviewDB:
-        stmt = select(LLMReviewDB).where(
-            LLMReviewDB.exam_session_id == exam_session_id,
-            LLMReviewDB.student_id == student_id,
-        )
-        existing = self.db.execute(stmt).scalars().first()
-        if existing:
-            existing.assessment = assessment
-            existing.evidence = evidence
-            existing.alternative_explanations = alternative_explanations
-            existing.confidence = confidence
-            existing.uncertainty = uncertainty
-            existing.recommended_action = recommended_action
-            existing.created_at = datetime.now(timezone.utc)
-            self.db.commit()
-            self.db.refresh(existing)
-            return existing
-
         review_id = f"REV-{uuid.uuid4().hex[:12].upper()}"
         review = LLMReviewDB(
             review_id=review_id,
@@ -260,14 +270,21 @@ class ExamSessionRepository:
             created_at=datetime.now(timezone.utc),
         )
         self.db.add(review)
-        self.db.commit()
-        self.db.refresh(review)
+        if commit:
+            self.db.commit()
+            self.db.refresh(review)
         return review
 
-    def get_llm_review(self, exam_session_id: str, student_id: str) -> Optional[LLMReviewDB]:
+    def list_llm_reviews(self, exam_session_id: str, student_id: str) -> list[LLMReviewDB]:
         stmt = select(LLMReviewDB).where(
             LLMReviewDB.exam_session_id == exam_session_id,
             LLMReviewDB.student_id == student_id,
-        ).order_by(LLMReviewDB.created_at.desc())
-        return self.db.execute(stmt).scalars().first()
+        ).order_by(LLMReviewDB.created_at.desc(), LLMReviewDB.review_id.desc())
+        return list(self.db.scalars(stmt))
 
+    def list_staff_reviews(self, exam_session_id: str, student_id: str) -> list[AuditLogDB]:
+        stmt = select(AuditLogDB).where(
+            AuditLogDB.exam_session_id == exam_session_id, AuditLogDB.student_id == student_id,
+            AuditLogDB.action == "FACULTY_REVIEWED",
+        ).order_by(AuditLogDB.timestamp.desc(), AuditLogDB.log_id.desc())
+        return list(self.db.scalars(stmt))

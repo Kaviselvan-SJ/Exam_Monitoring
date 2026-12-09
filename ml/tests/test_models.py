@@ -62,3 +62,16 @@ def test_isolation_forest_anomaly_detector(sample_dataset):
     assert len(preds) == len(X_te)
     assert len(risk_scores) == len(X_te)
     assert all(0.0 <= score <= 1.0 for score in risk_scores)
+
+
+
+def test_anomaly_score_is_identical_alone_and_in_a_batch():
+    import numpy as np
+    from anomaly import IsolationForestAnomalyDetector
+
+    training = np.random.default_rng(42).normal(size=(100, 2))
+    detector = IsolationForestAnomalyDetector().fit(training)
+    probe = np.array([[0.0, 0.0], [8.0, 8.0]])
+    scores = detector.calculate_risk_score(probe)
+    assert scores[0] < scores[1]
+    assert np.isclose(scores[1], detector.calculate_risk_score(probe[1:])[0])

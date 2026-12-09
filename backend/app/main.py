@@ -9,8 +9,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import settings
 from db.session import engine
-from models.db_models import Base
-from routers import health, sessions, events, auth, reports, exam_sessions, websocket, admin
+from sqlalchemy import inspect
+from alembic.migration import MigrationContext
+from routers import health, sessions, events, auth, reports, exam_sessions, websocket, admin, labs
 
 from utils.exceptions import BaseAPIException, custom_api_exception_handler
 
@@ -27,7 +28,13 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    if len(settings.SECRET_KEY) < 32:
+        raise RuntimeError("Configure a SECRET_KEY of at least 32 characters")
+    with engine.connect() as connection:
+        if MigrationContext.configure(connection).get_current_heads() != ("006_clipboard_evidence",):
+            raise RuntimeError("Database revision mismatch. Run the online schema migrations.")
+        if "student_exam_sessions" not in inspect(connection).get_table_names():
+            raise RuntimeError("Online exam schema is missing")
     logger.info("FastAPI Backend started successfully [Data Dir: %s]", settings.DATA_DIR)
     yield
     logger.info("FastAPI Backend shutting down cleanly.")
@@ -65,6 +72,7 @@ app.include_router(events.router, prefix=settings.API_V1_PREFIX)
 app.include_router(reports.router, prefix=settings.API_V1_PREFIX)
 app.include_router(websocket.router, prefix=settings.API_V1_PREFIX)
 app.include_router(admin.router, prefix=settings.API_V1_PREFIX)
+app.include_router(labs.router, prefix=settings.API_V1_PREFIX)
 
 
 

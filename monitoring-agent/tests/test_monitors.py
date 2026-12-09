@@ -113,7 +113,7 @@ def test_clipboard_monitor_metadata():
     monitor.poll_once()
     assert bus.get_event(block=False) is None
 
-    # Sequence changed -> metadata & raw text event emitted
+    # A sequence change emits metadata by default.
     monitor._get_sequence_number = MagicMock(return_value=2)
     monitor._inspect_clipboard_metadata = MagicMock(return_value=("unicode_text", 120, "sample copied text"))
 
@@ -124,6 +124,69 @@ def test_clipboard_monitor_metadata():
     assert ev.event_type == EventType.CLIPBOARD_COPY
     assert ev.data["content_type"] == "unicode_text"
     assert ev.data["content_length"] == 120
-    assert ev.data["text_content"] == "sample copied text"
+    assert "clipboard_excerpt" not in ev.data
     assert ev.data["sequence_number"] == 2
 
+
+def test_clipboard_monitor_retries_locked_clipboard_with_text_enabled():
+    bus = EventBus()
+    monitor = ClipboardMonitor("STU-1", "SES-1", bus, capture_text=True)
+    monitor._get_sequence_number = MagicMock(return_value=1)
+    monitor.on_start()
+    monitor._get_sequence_number.return_value = 2
+    monitor._inspect_clipboard_metadata = MagicMock(side_effect=[
+        None, ("unicode_text", 29, "copied\npassword=example-value"),
+    ])
+
+    monitor.poll_once()
+    assert bus.get_event(block=False) is None
+    monitor.poll_once()
+    event = bus.get_event(block=False)
+    assert event.data["clipboard_excerpt"] == "copied\npassword=[REDACTED_CREDENTIAL]"
+    assert event.data["sequence_number"] == 2
+    monitor.poll_once()
+    assert bus.get_event(block=False) is None
+
+
+def test_clipboard_privacy_sanitizer():
+    """Verify clipboard monitor masks tokens, passwords, and sensitive keys."""
+    from monitors.clipboard_monitor import sanitize_sensitive_clipboard
+
+    clean_code = "def binary_search(arr, target):\n    return -1"
+    assert sanitize_sensitive_clipboard(clean_code) == clean_code
+
+    auth_header = "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.xyz123"
+    sanitized = sanitize_sensitive_clipboard(auth_header)
+    assert "[REDACTED_CREDENTIAL]" in sanitized
+    assert "eyJhbG" not in sanitized
+
+    ghp_text = "git clone https://ghp_0123456789abcdefghijklmnopqrstuvwxyz@github.com/repo"
+    sanitized_ghp = sanitize_sensitive_clipboard(ghp_text)
+    assert "[REDACTED_CREDENTIAL]" in sanitized_ghp
+    assert "ghp_" not in sanitized_ghp
+
+    pwd_text = "password = secret_master_password_99"
+    sanitized_pwd = sanitize_sensitive_clipboard(pwd_text)
+    assert "[REDACTED_CREDENTIAL]" in sanitized_pwd
+    assert "secret_master_password_99" not in sanitized_pwd
+
+
+
+
+def test_blocked_process_is_reported_once_per_observed_lifetime():
+    from core.event_bus import EventBus
+    from models.event import EventType
+    from monitors.process_monitor import ProcessMonitor
+
+    bus = EventBus()
+    monitor = ProcessMonitor("student", "exam", bus, blocked_applications=["editor"],
+                             enforcement_mode="ALERT_ONLY")
+    monitor._get_current_processes = MagicMock(return_value={5: "editor.exe", 6: "editor-helper.exe"})
+    monitor.on_start()
+    monitor.poll_once()
+    monitor.poll_once()
+    detection = bus.get_event(block=False)
+    assert detection.event_type == EventType.BLOCKED_APPLICATION_DETECTED
+    assert detection.data["application"] == "editor.exe"
+    assert detection.data["incident_id"]
+    assert bus.get_event(block=False) is None

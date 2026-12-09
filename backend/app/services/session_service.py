@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
-from models.domain import ExamSession, SessionStatus
+from models.domain import SessionStatus
 from schemas.event import EventIngestRequest, EventIngestResponse
 from schemas.session import SessionResponse, SessionStartRequest, SessionEndRequest
 from services.storage_service import BaseStorageService, LocalFileStorageService
@@ -31,7 +31,7 @@ class SessionService:
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
 
-        session = ExamSession(
+        session = SessionResponse(
             session_id=session_id,
             student_id=req.student_id,
             exam_id=req.exam_id,
@@ -63,7 +63,7 @@ class SessionService:
         if not session and self.repo:
             db_session = self.repo.get_session(req.session_id)
             if db_session:
-                session = ExamSession(
+                session = SessionResponse(
                     session_id=db_session.session_id,
                     student_id=db_session.student_id,
                     exam_id=db_session.exam_id,
@@ -104,7 +104,7 @@ class SessionService:
         if not session and self.repo:
             db_session = self.repo.get_session(session_id)
             if db_session:
-                session = ExamSession(
+                session = SessionResponse(
                     session_id=db_session.session_id,
                     student_id=db_session.student_id,
                     exam_id=db_session.exam_id,
@@ -123,7 +123,7 @@ class SessionService:
         if not session and self.repo:
             db_sess = self.repo.get_session(event_req.session_id)
             if db_sess:
-                session = ExamSession(
+                session = SessionResponse(
                     session_id=db_sess.session_id,
                     student_id=db_sess.student_id,
                     exam_id=db_sess.exam_id,

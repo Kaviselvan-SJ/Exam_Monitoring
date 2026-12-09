@@ -27,6 +27,7 @@ class EventType(str, Enum):
     AI_TOOL_INTERACTION = "AI_TOOL_INTERACTION"
     AI_DOMAIN_INTERACTION = "AI_DOMAIN_INTERACTION"
     TAB_UPDATE = "TAB_UPDATE"
+    STUDENT_SUBMITTED = "STUDENT_SUBMITTED"
 
 
 
@@ -46,7 +47,8 @@ class EventIngestRequest(BaseModel):
         if not isinstance(v, str) or not v.strip():
             raise ValueError("Timestamp must be a non-empty string")
         try:
-            datetime.fromisoformat(v)
+            if datetime.fromisoformat(v).utcoffset() is None:
+                raise ValueError("An explicit UTC offset is required")
             return v
         except Exception as e:
             raise ValueError(f"Invalid ISO 8601 timestamp '{v}': {e}")

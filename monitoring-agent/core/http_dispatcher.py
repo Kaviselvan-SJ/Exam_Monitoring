@@ -5,6 +5,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 import urllib.request
+from core.online_http import open_online_request
 import urllib.error
 
 logger = logging.getLogger(__name__)
@@ -17,13 +18,14 @@ class HTTPEventDispatcher:
         self,
         api_url: str = "http://127.0.0.1:8000/api/v1/events",
         queue_path: str = "data/raw/offline_queue.jsonl",
-        api_key: str = "dev-secret-api-key",
+        participation_token: str = "",
     ):
         self.api_url = api_url
         self.queue_path = os.path.abspath(queue_path)
-        self.api_key = api_key
+        self.participation_token = participation_token
         self._lock = threading.Lock()
-        self._ensure_queue_dir()
+        if not participation_token:
+            self._ensure_queue_dir()
 
     def _ensure_queue_dir(self) -> None:
         dirname = os.path.dirname(self.queue_path)
@@ -32,6 +34,18 @@ class HTTPEventDispatcher:
 
     def dispatch_event(self, event_dict: Dict[str, Any]) -> bool:
         """Attempt live HTTP post to backend. On network failure, buffer to offline queue file."""
+        if self.participation_token:
+            for attempt in range(2):
+                try:
+                    return self._send(event_dict)
+                except urllib.error.HTTPError as exc:
+                    if exc.code < 500 and exc.code not in (408, 429):
+                        return False
+                except (OSError, TimeoutError):
+                    pass
+                if attempt == 0:
+                    time.sleep(0.25)
+            return False
         success = self._post_http(event_dict)
         if not success:
             self._enqueue_offline(event_dict)
@@ -40,21 +54,23 @@ class HTTPEventDispatcher:
             self.flush_offline_queue()
         return success
 
+    def _send(self, payload: Dict[str, Any]) -> bool:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            self.api_url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.participation_token}",
+            },
+            method="POST",
+        )
+        with open_online_request(req, timeout=3.0) as resp:
+            return resp.status in (200, 201)
+
     def _post_http(self, payload: Dict[str, Any]) -> bool:
-        """Execute HTTP POST request to backend API using stdlib urllib."""
         try:
-            body = json.dumps(payload).encode("utf-8")
-            req = urllib.request.Request(
-                self.api_url,
-                data=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-API-Key": self.api_key,
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                return resp.status in (200, 201)
+            return self._send(payload)
         except Exception as e:
             logger.debug("HTTP event post warning (backend server unreachable): %s", e)
             return False

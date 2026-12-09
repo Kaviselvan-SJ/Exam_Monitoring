@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Users,
   UserCheck,
@@ -19,11 +19,20 @@ import {
 import { AdminDashboardData, StaffUser } from '../types';
 import { fetchAdminDashboard, createStaffUser, updateStaffUser } from '../api/client';
 
+function formatActivityDetails(details: AdminDashboardData['recent_activity'][number]['details']) {
+  if (typeof details === 'string') return details;
+  return Object.entries(details ?? {})
+    .filter(([, value]) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
+    .map(([field, value]) => `${field.replace(/_/g, ' ')}: ${String(value)}`)
+    .join(' · ');
+}
+
 export const AdminDashboard: React.FC = () => {
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const createDialog = useRef<HTMLDialogElement>(null);
 
   // Form State for creating staff
   const [name, setName] = useState('');
@@ -31,7 +40,7 @@ export const AdminDashboard: React.FC = () => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'STAFF' | 'ADMIN'>('STAFF');
-  const [department, setDepartment] = useState('Computer Science & Engineering');
+  const [department, setDepartment] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [createSuccess, setCreateSuccess] = useState<string | null>(null);
@@ -93,11 +102,10 @@ export const AdminDashboard: React.FC = () => {
       setUsername('');
       setEmail('');
       setPassword('');
+      setRole('STAFF');
+      setDepartment('');
+      createDialog.current?.close();
       await loadDashboard(false);
-      setTimeout(() => {
-        setShowCreateModal(false);
-        setCreateSuccess(null);
-      }, 1500);
     } catch (err: any) {
       const msg = err.response?.data?.detail || err.message || 'Failed to create staff account';
       setCreateError(msg);
@@ -106,13 +114,17 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (showCreateModal) createDialog.current?.showModal();
+  }, [showCreateModal]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '28px', maxWidth: '1400px', margin: '0 auto', paddingBottom: '40px' }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
         <div>
           <h1 style={{ fontSize: '1.6rem', fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <Shield size={26} color="#6366F1" /> Overall System Administration & Staff Monitoring
+            <Shield size={26} color="#6366F1" aria-hidden="true" /> Staff administration
           </h1>
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
             Real-time staff presence tracking, credential provisioning, and session oversight.
@@ -131,7 +143,11 @@ export const AdminDashboard: React.FC = () => {
           </button>
           <button
             className="btn-primary"
-            onClick={() => setShowCreateModal(true)}
+            onClick={() => {
+              setCreateError(null);
+              setCreateSuccess(null);
+              setShowCreateModal(true);
+            }}
             style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 18px' }}
           >
             <UserPlus size={16} /> Provision New Staff Account
@@ -140,7 +156,9 @@ export const AdminDashboard: React.FC = () => {
       </div>
 
       {/* Metric Cards Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+      {createSuccess && <p className="staff-create-result" role="status">{createSuccess}</p>}
+      {!loading && !data && <p className="inline-error" role="alert">Staff data could not be loaded. Select Live Refresh to try again.</p>}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(200px, 100%), 1fr))', gap: '16px' }}>
         <div className="glass-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Total Staff</span>
@@ -219,7 +237,7 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
+        <div className="table-wrap" role="region" aria-label="Staff directory" tabIndex={0}>
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
             <thead>
               <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.08)', color: 'var(--text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -363,11 +381,13 @@ export const AdminDashboard: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {data.recent_activity.map((act) => (
               <div
-                key={act.id}
+                key={act.log_id}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
                   padding: '12px 16px',
                   background: 'rgba(255,255,255,0.02)',
                   borderRadius: '8px',
@@ -375,14 +395,14 @@ export const AdminDashboard: React.FC = () => {
                   fontSize: '0.84rem',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <span style={{ fontWeight: 700, color: '#A78BFA' }}>{act.action}</span>
-                  <span style={{ color: '#F1F5F9' }}>{act.details}</span>
-                  <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>by {act.actor}</span>
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', overflowWrap: 'anywhere' }}>
+                  <span style={{ fontWeight: 700, color: '#A78BFA' }}>{act.action.replace(/_/g, ' ')}</span>
+                  <span style={{ color: '#F1F5F9' }}>{formatActivityDetails(act.details)}</span>
+                  <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem' }}>by {act.actor_name}</span>
                 </div>
-                <span style={{ color: 'var(--text-muted)', fontSize: '0.78rem', fontFamily: 'monospace' }}>
-                  {new Date(act.timestamp).toLocaleTimeString()}
-                </span>
+                {act.timestamp && <time dateTime={act.timestamp} style={{ color: 'var(--text-muted)', fontSize: '0.78rem', fontFamily: 'monospace' }}>
+                  {new Date(act.timestamp).toLocaleString()}
+                </time>}
               </div>
             ))}
           </div>
@@ -391,35 +411,16 @@ export const AdminDashboard: React.FC = () => {
 
       {/* Modal for Provisioning New Staff */}
       {showCreateModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.75)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '20px',
-          }}
-        >
-          <div
-            className="glass-card"
-            style={{
-              width: '100%',
-              maxWidth: '540px',
-              padding: '32px',
-              border: '1px solid rgba(255, 255, 255, 0.15)',
-              position: 'relative',
-            }}
-          >
+        <dialog ref={createDialog} className="glass-card staff-dialog" aria-labelledby="staff-dialog-title"
+          onClose={() => setShowCreateModal(false)}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#FFF', display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <h2 id="staff-dialog-title" style={{ fontSize: '1.25rem', fontWeight: 800, color: '#FFF', display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <UserPlus size={22} color="#6366F1" /> Provision Staff Account
               </h2>
               <button
-                onClick={() => setShowCreateModal(false)}
+                aria-label="Close staff account form"
+                type="button"
+                onClick={() => createDialog.current?.close()}
                 style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.2rem' }}
               >
                 ✕
@@ -427,23 +428,18 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             {createError && (
-              <div style={{ padding: '12px 14px', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '8px', color: '#F87171', fontSize: '0.82rem', marginBottom: '16px' }}>
+              <div className="inline-error" role="alert" style={{ marginBottom: '16px' }}>
                 {createError}
-              </div>
-            )}
-
-            {createSuccess && (
-              <div style={{ padding: '12px 14px', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34D399', fontSize: '0.82rem', marginBottom: '16px' }}>
-                {createSuccess}
               </div>
             )}
 
             <form onSubmit={handleCreateStaff} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                <label htmlFor="staff-name">
                   Full Name *
                 </label>
                 <input
+                  id="staff-name"
                   type="text"
                   required
                   value={name}
@@ -453,12 +449,13 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="staff-dialog-fields">
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                  <label htmlFor="staff-username">
                     Username *
                   </label>
                   <input
+                    id="staff-username"
                     type="text"
                     required
                     value={username}
@@ -469,10 +466,11 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                  <label htmlFor="staff-email">
                     Institutional Email *
                   </label>
                   <input
+                    id="staff-email"
                     type="email"
                     required
                     value={email}
@@ -483,13 +481,16 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div className="staff-dialog-fields">
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                  <label htmlFor="staff-password">
                     Initial Password *
                   </label>
                   <input
+                    id="staff-password"
                     type="password"
+                    autoComplete="new-password"
+                    minLength={8}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -499,10 +500,10 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                  <label htmlFor="staff-role">
                     Assigned Role *
                   </label>
-                  <select
+                  <select id="staff-role"
                     value={role}
                     onChange={(e) => setRole(e.target.value as 'STAFF' | 'ADMIN')}
                     style={{
@@ -527,11 +528,13 @@ export const AdminDashboard: React.FC = () => {
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                <label htmlFor="staff-department">
                   Department / Unit
                 </label>
                 <input
+                  id="staff-department"
                   type="text"
+                  maxLength={128}
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
                   placeholder="e.g. Computer Science, Mathematics"
@@ -539,11 +542,11 @@ export const AdminDashboard: React.FC = () => {
                 />
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '10px', marginTop: '12px' }}>
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={() => createDialog.current?.close()}
                 >
                   Cancel
                 </button>
@@ -556,8 +559,7 @@ export const AdminDashboard: React.FC = () => {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </dialog>
       )}
     </div>
   );

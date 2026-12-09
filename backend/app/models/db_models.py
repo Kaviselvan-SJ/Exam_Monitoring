@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy import (
     Column,
+    BigInteger,
     DateTime,
     Float,
     ForeignKey,
@@ -9,6 +10,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -28,10 +30,41 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+LEGACY_INSTITUTION = "legacy"
+
+
+class Institution(Base):
+    __tablename__ = "institutions"
+
+    institution_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    notification_sequence: Mapped[int] = mapped_column(BigInteger, server_default="0", nullable=False)
+
+
+class Lab(Base):
+    __tablename__ = "labs"
+    __table_args__ = (UniqueConstraint("institution_id", "name", name="uq_lab_institution_name"),)
+
+    lab_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(ForeignKey("institutions.institution_id"), index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
+class LabAssignment(Base):
+    __tablename__ = "lab_assignments"
+
+    lab_id: Mapped[str] = mapped_column(ForeignKey("labs.lab_id", ondelete="CASCADE"), primary_key=True)
+    staff_id: Mapped[str] = mapped_column(ForeignKey("staff_users.staff_id", ondelete="CASCADE"),
+                                          primary_key=True, index=True)
+
+
 class StaffUser(Base):
     __tablename__ = "staff_users"
 
     staff_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(
+        ForeignKey("institutions.institution_id"), server_default=LEGACY_INSTITUTION, index=True,
+    )
     username: Mapped[Optional[str]] = mapped_column(String(64), unique=True, nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
@@ -45,14 +78,18 @@ class StaffUser(Base):
     is_online: Mapped[bool] = mapped_column(default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
-    created_sessions: Mapped[List["ExamSessionDB"]] = relationship("ExamSessionDB", back_populates="creator_faculty", cascade="all, delete-orphan")
+    created_sessions: Mapped[List["ExamSessionDB"]] = relationship("ExamSessionDB", back_populates="creator_faculty")
 
 
 class Student(Base):
     __tablename__ = "students"
+    __table_args__ = (UniqueConstraint("institution_id", "roll_number", name="uq_student_institution_roll"),)
 
     student_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    roll_number: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    institution_id: Mapped[str] = mapped_column(
+        ForeignKey("institutions.institution_id"), server_default=LEGACY_INSTITUTION, index=True,
+    )
+    roll_number: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     hashed_password: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -63,8 +100,17 @@ class Student(Base):
 
 class ExamSessionDB(Base):
     __tablename__ = "exam_sessions"
+    __table_args__ = (
+        Index("ix_exam_sessions_institution_start", "institution_id", "start_time", "session_id"),
+        Index("ix_exam_sessions_lab_start", "lab_id", "start_time", "session_id"),
+    )
 
     session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    institution_id: Mapped[str] = mapped_column(
+        ForeignKey("institutions.institution_id"), server_default=LEGACY_INSTITUTION, index=True,
+    )
+    lab_id: Mapped[Optional[str]] = mapped_column(ForeignKey("labs.lab_id"), index=True)
+    lab: Mapped[Optional[Lab]] = relationship()
     session_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     session_name: Mapped[str] = mapped_column(String(255), nullable=False)
     exam_type: Mapped[str] = mapped_column(String(64), default="Programming Lab", nullable=False)
@@ -85,6 +131,7 @@ class ExamSessionDB(Base):
     notify_on_blocked_app: Mapped[bool] = mapped_column(default=True, nullable=False)
     notify_on_blocked_website: Mapped[bool] = mapped_column(default=True, nullable=False)
     notify_on_exam_ended: Mapped[bool] = mapped_column(default=True, nullable=False)
+    capture_clipboard_text: Mapped[bool] = mapped_column(default=False, nullable=False)
 
 
     creator_faculty: Mapped["StaffUser"] = relationship("StaffUser", back_populates="created_sessions")
@@ -96,6 +143,7 @@ class ExamSessionDB(Base):
 
 class StudentExamSessionDB(Base):
     __tablename__ = "student_exam_sessions"
+    __table_args__ = (UniqueConstraint("exam_session_id", "student_id", name="uq_exam_participation"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     exam_session_id: Mapped[str] = mapped_column(String(64), ForeignKey("exam_sessions.session_id", ondelete="CASCADE"), nullable=False, index=True)
@@ -104,6 +152,9 @@ class StudentExamSessionDB(Base):
     login_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     monitoring_status: Mapped[str] = mapped_column(String(32), default="LOGGED_IN", nullable=False)
     last_heartbeat: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    browser_last_seen: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    capture_health: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON)
     events_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     risk_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     risk_level: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
@@ -159,7 +210,7 @@ class LLMReviewDB(Base):
     assessment: Mapped[str] = mapped_column(Text, nullable=False)
     evidence: Mapped[Dict[str, Any]] = mapped_column(JSONType, nullable=False)
     alternative_explanations: Mapped[str] = mapped_column(Text, nullable=False)
-    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    confidence: Mapped[Optional[float]] = mapped_column(Float)
     uncertainty: Mapped[str] = mapped_column(Text, nullable=False)
     recommended_action: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
@@ -178,3 +229,18 @@ class AuditLogDB(Base):
     exam_session_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     student_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     details: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONType, nullable=True)
+
+
+
+class ExamNotification(Base):
+    __tablename__ = "exam_notifications"
+    __table_args__ = (
+        Index("ix_exam_notifications_scope_sequence", "exam_session_id", "sequence"),
+        Index("ix_exam_notifications_created", "created_at"),
+    )
+
+    institution_id: Mapped[str] = mapped_column(ForeignKey("institutions.institution_id"), primary_key=True)
+    sequence: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    exam_session_id: Mapped[str] = mapped_column(ForeignKey("exam_sessions.session_id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    payload: Mapped[Dict[str, Any]] = mapped_column(JSONType)

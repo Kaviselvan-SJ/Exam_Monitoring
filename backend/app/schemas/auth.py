@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -21,6 +21,7 @@ class StaffLoginRequest(BaseModel):
     email: Optional[str] = Field(None, description="Faculty email or username")
     username_or_email: Optional[str] = Field(None, description="Faculty username or email")
     password: str = Field(..., description="Faculty account password")
+    portal: Optional[Literal["ADMIN", "STAFF"]] = None
 
 
 class StaffAuthResponse(BaseModel):
@@ -40,6 +41,7 @@ class CreateStaffRequest(BaseModel):
     email: str = Field(..., description="Institutional email address")
     password: str = Field(..., description="Initial secure password")
     role: str = Field("STAFF", description="Role: STAFF or ADMIN")
+    department: Optional[str] = Field(None, max_length=128)
 
 
 class UpdateStaffRequest(BaseModel):
@@ -60,6 +62,7 @@ class StaffUserResponse(BaseModel):
     name: str
     email: str
     role: str
+    department: Optional[str] = None
     is_active: bool
     is_online: bool
     last_login: Optional[str] = None

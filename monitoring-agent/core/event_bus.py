@@ -1,5 +1,6 @@
 import logging
 import queue
+from time import monotonic
 from typing import Optional
 from models.event import TelemetryEvent
 
@@ -40,6 +41,16 @@ class EventBus:
             self._queue.task_done()
         except ValueError:
             pass
+
+    def wait_for_idle(self, timeout: float) -> bool:
+        deadline = monotonic() + timeout
+        with self._queue.all_tasks_done:
+            while self._queue.unfinished_tasks:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    return False
+                self._queue.all_tasks_done.wait(remaining)
+            return True
 
     def qsize(self) -> int:
         """Return current size of queue."""

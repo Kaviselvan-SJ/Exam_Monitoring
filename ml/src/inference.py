@@ -1,4 +1,6 @@
 import argparse
+from hashlib import sha256
+from pathlib import Path
 import json
 import os
 import sys
@@ -25,6 +27,10 @@ class BehavioralInferenceEngine:
         self.features_path = os.path.join(model_dir, "feature_names.json")
 
         self._load_artifacts()
+        digest = sha256()
+        for artifact in (self.model_path, self.scaler_path, self.encoder_path, self.iso_path, self.features_path):
+            digest.update(sha256(Path(artifact).read_bytes()).digest())
+        self.model_version = digest.hexdigest()
 
     def _load_artifacts(self) -> None:
         """Load trained models and preprocessing artifacts from disk."""
@@ -59,6 +65,9 @@ class BehavioralInferenceEngine:
         else:
             raise ValueError("session_features must be a dictionary or pandas DataFrame")
 
+        if len(df) != 1:
+            raise ValueError("Inference requires exactly one session row")
+
         # Ensure all required features exist (fill missing with 0.0)
         for col in self.feature_names:
             if col not in df.columns:
@@ -72,7 +81,7 @@ class BehavioralInferenceEngine:
         predicted_label = str(self.label_encoder.inverse_transform([pred_encoded])[0])
 
         proba_arr = self.model.predict_proba(X_scaled)[0]
-        classes = list(self.label_encoder.classes_)
+        classes = self.label_encoder.inverse_transform(np.asarray(self.model.classes_, dtype=int))
         probabilities = {cls: float(prob) for cls, prob in zip(classes, proba_arr)}
 
         # 2. Unsupervised Anomaly Risk Score

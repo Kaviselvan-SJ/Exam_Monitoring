@@ -1,4 +1,5 @@
 import logging
+from uuid import uuid4
 from typing import Dict, Set
 import psutil
 from models.event import EventType
@@ -48,6 +49,7 @@ class ProcessMonitor(BaseMonitor):
 
         self._known_processes: Dict[int, str] = {}
         self._initialized = False
+        self._blocked_incidents: dict[tuple[int, str], str] = {}
         self.blocked_applications = [app.lower().strip() for app in (blocked_applications or [])]
         self.enforcement_mode = enforcement_mode
 
@@ -73,10 +75,8 @@ class ProcessMonitor(BaseMonitor):
         name_lower = proc_name.lower()
         if name_lower in SYSTEM_SAFE_ALLOWLIST:
             return False
-        for blocked in self.blocked_applications:
-            if blocked in name_lower or name_lower.startswith(blocked):
-                return True
-        return False
+        return any(name_lower == blocked or name_lower == blocked + ".exe"
+                   for blocked in self.blocked_applications if blocked)
 
     def on_start(self) -> None:
         """Initialize baseline snapshot of running processes."""
@@ -90,14 +90,22 @@ class ProcessMonitor(BaseMonitor):
         current_pids: Set[int] = set(current_map.keys())
         known_pids: Set[int] = set(self._known_processes.keys())
 
-        # Check all current processes against blocked list
+        self._blocked_incidents = {
+            (pid, name): incident for (pid, name), incident in self._blocked_incidents.items()
+            if current_map.get(pid) == name and self._is_blocked(name)
+        }
+
+        # Report each continuous process observation once.
         for pid, proc_name in current_map.items():
-            if self._is_blocked(proc_name):
+            key = (pid, proc_name)
+            if self._is_blocked(proc_name) and key not in self._blocked_incidents:
+                incident = self._blocked_incidents[key] = uuid4().hex
                 logger.warning("BLOCKED APPLICATION DETECTED: %s (PID: %d)", proc_name, pid)
                 self.emit_event(
                     event_type=EventType.BLOCKED_APPLICATION_DETECTED,
                     data={
                         "application": proc_name,
+                        "incident_id": incident,
                         "process_name": proc_name,
                         "pid": pid,
                         "enforcement_mode": self.enforcement_mode,
@@ -107,6 +115,8 @@ class ProcessMonitor(BaseMonitor):
                 if self.enforcement_mode in ("ALERT_AND_BLOCK", "BLOCK"):
                     try:
                         p = psutil.Process(pid)
+                        if p.name().lower() != proc_name.lower():
+                            continue
                         p.kill()
                         logger.info("TERMINATED blocked process: %s (PID: %d)", proc_name, pid)
                         self.emit_event(
@@ -115,7 +125,8 @@ class ProcessMonitor(BaseMonitor):
                                 "application": proc_name,
                                 "process_name": proc_name,
                                 "pid": pid,
-                                "status": "TERMINATED",
+                                "status": "TERMINATION_REQUESTED",
+                                "incident_id": incident,
                             },
                         )
                     except Exception as err:

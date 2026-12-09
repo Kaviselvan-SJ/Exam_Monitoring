@@ -1,9 +1,29 @@
 import math
+from bisect import bisect_right
 from typing import Any, Dict, List, Optional
 import pandas as pd
 
 
-def extract_application_features(session_df: pd.DataFrame) -> Dict[str, Any]:
+AI_SERVICE_DOMAINS = {
+    "chatgpt.com", "chat.openai.com", "gemini.google.com", "claude.ai", "perplexity.ai",
+    "poe.com", "copilot.microsoft.com", "deepseek.com",
+}
+
+
+def observed_ai_navigation(event_type: str, source: str, data: dict) -> bool:
+    domain = str(data.get("domain") or "").strip().lower().rstrip(".")
+    return (event_type in ("AI_TOOL_INTERACTION", "AI_DOMAIN_INTERACTION", "DOMAIN_VISIT")
+            and source == "browser_extension"
+            and any(domain == known or domain.endswith("." + known) for known in AI_SERVICE_DOMAINS))
+
+
+def retain_reference(references, rule, *rows):
+    if references is not None:
+        event_ids = references.setdefault(rule, set())
+        event_ids.update(row.get("event_id") for row in rows if isinstance(row.get("event_id"), str))
+
+
+def extract_application_features(session_df: pd.DataFrame, references=None) -> Dict[str, Any]:
     """Extract application and process monitoring features."""
     if session_df.empty:
         return {
@@ -28,20 +48,30 @@ def extract_application_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     # Count window context switches
     context_switches = 0
     prev_window = None
+    prev_row = None
     for _, row in window_events.iterrows():
         data = row.get("data", {})
         curr_window = data.get("window_title") or data.get("process_name")
         if prev_window is not None and curr_window != prev_window:
             context_switches += 1
+            retain_reference(references, "HIGH_CONTEXT_SWITCHING", prev_row, row)
         prev_window = curr_window
+        prev_row = row
 
     # Count blocked application attempts
     blocked_apps = 0
+    counted_incidents = set()
     for _, row in session_df.iterrows():
         evt_type = str(row.get("event_type", ""))
         data = row.get("data", {})
-        if isinstance(data, dict) and (evt_type in ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED") or data.get("is_blocked") is True):
+        if isinstance(data, dict) and evt_type in ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED"):
+            incident_id = data.get("incident_id")
+            if isinstance(incident_id, str) and incident_id:
+                if incident_id in counted_incidents:
+                    continue
+                counted_incidents.add(incident_id)
             blocked_apps += 1
+            retain_reference(references, "BLOCKED_APPLICATION_DETECTED", row)
 
     return {
         "process_start_count": len(process_starts),
@@ -52,7 +82,7 @@ def extract_application_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
-def extract_browser_features(session_df: pd.DataFrame) -> Dict[str, Any]:
+def extract_browser_features(session_df: pd.DataFrame, references=None) -> Dict[str, Any]:
     """Extract browser and search activity features."""
     if session_df.empty:
         return {
@@ -65,6 +95,7 @@ def extract_browser_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     external_sites = set()
     external_duration = 0.0
     blocked_sites = 0
+    ai_visits = 0
 
     for _, row in session_df.iterrows():
         evt_type = row.get("event_type", "")
@@ -72,32 +103,39 @@ def extract_browser_features(session_df: pd.DataFrame) -> Dict[str, Any]:
         if not isinstance(data, dict):
             data = {}
 
-        if evt_type in ("BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED") or (data.get("is_blocked") is True and (data.get("domain") or data.get("url"))):
+        if evt_type in ("BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED"):
             blocked_sites += 1
+            retain_reference(references, "BLOCKED_WEBSITE_ACCESS", row)
 
         if evt_type in ("SEARCH_QUERY", "SEARCH"):
             searches += 1
-        elif evt_type == "WINDOW_ACTIVE":
-            title = str(data.get("window_title", "")).lower()
-            if any(engine in title for engine in ["google search", "bing", "duckduckgo", "chatgpt", "stackoverflow"]):
-                searches += 1
+            retain_reference(references, "FREQUENT_EXTERNAL_SEARCH", row)
+
+        if observed_ai_navigation(evt_type, row.get("source"), data):
+            ai_visits += 1
+            retain_reference(references, "AI_SITE_INTERACTION", row)
 
         if evt_type == "EXTERNAL_SITE_VISIT" or "domain" in data:
             domain = data.get("domain") or data.get("host")
             if domain:
                 external_sites.add(str(domain).lower())
-                duration = float(data.get("duration_seconds", 0.0))
-                external_duration += max(0.0, duration)
+                try:
+                    duration = float(data.get("duration_seconds", 0.0))
+                except (TypeError, ValueError):
+                    duration = 0.0
+                if math.isfinite(duration):
+                    external_duration += max(0.0, duration)
 
     return {
         "search_count": searches,
         "external_site_count": len(external_sites),
         "external_site_duration": round(external_duration, 2),
         "blocked_site_count": blocked_sites,
+        "ai_site_visit_count": ai_visits,
     }
 
 
-def extract_clipboard_features(session_df: pd.DataFrame) -> Dict[str, Any]:
+def extract_clipboard_features(session_df: pd.DataFrame, references=None) -> Dict[str, Any]:
     """Extract clipboard copy and paste activity features."""
     if session_df.empty:
         return {
@@ -117,17 +155,14 @@ def extract_clipboard_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     # Rapid copy-paste detection (< 3 seconds interval)
     rapid_count = 0
     if not copies.empty and not pastes.empty:
-        copy_times = copies["timestamp_dt"].tolist()
-        paste_times = pastes["timestamp_dt"].tolist()
-
-        for p_time in paste_times:
-            # Find copies prior to this paste
-            prior_copies = [c for c in copy_times if c <= p_time]
-            if prior_copies:
-                last_copy = max(prior_copies)
-                delta_sec = (p_time - last_copy).total_seconds()
-                if 0 <= delta_sec <= 3.0:
-                    rapid_count += 1
+        ordered_copies = copies.sort_values("timestamp_dt")
+        copy_times = ordered_copies["timestamp_dt"].tolist()
+        for _, paste in pastes.iterrows():
+            p_time = paste["timestamp_dt"]
+            copy_at = bisect_right(copy_times, p_time) - 1
+            if copy_at >= 0 and (p_time - copy_times[copy_at]).total_seconds() <= 3:
+                rapid_count += 1
+                retain_reference(references, "RAPID_COPY_PASTE", ordered_copies.iloc[copy_at], paste)
 
     return {
         "copy_count": copy_count,
@@ -192,7 +227,7 @@ def extract_timing_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
-def extract_sequence_features(session_df: pd.DataFrame) -> Dict[str, Any]:
+def extract_sequence_features(session_df: pd.DataFrame, references=None) -> Dict[str, Any]:
     """Extract temporal sequence gaps (search->copy, copy->paste, paste->file_modify) and suspicious chain counts."""
     if session_df.empty:
         return {
@@ -240,14 +275,18 @@ def extract_sequence_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     # 4. Suspicious sequence chain (search -> copy -> paste -> modify within 30s)
     suspicious_sequences = 0
     if not searches.empty and not copies.empty and not pastes.empty and not modifies.empty:
-        for s_time in searches["timestamp_dt"]:
+        for _, search in searches.iterrows():
+            s_time = search["timestamp_dt"]
             c_matches = copies[(copies["timestamp_dt"] >= s_time) & (copies["timestamp_dt"] <= s_time + pd.Timedelta(seconds=30))]
-            for c_time in c_matches["timestamp_dt"]:
+            for _, copy in c_matches.iterrows():
+                c_time = copy["timestamp_dt"]
                 p_matches = pastes[(pastes["timestamp_dt"] >= c_time) & (pastes["timestamp_dt"] <= s_time + pd.Timedelta(seconds=30))]
-                for p_time in p_matches["timestamp_dt"]:
+                for _, paste in p_matches.iterrows():
+                    p_time = paste["timestamp_dt"]
                     m_matches = modifies[(modifies["timestamp_dt"] >= p_time) & (modifies["timestamp_dt"] <= s_time + pd.Timedelta(seconds=30))]
                     if not m_matches.empty:
                         suspicious_sequences += 1
+                        retain_reference(references, "SUSPICIOUS_SEQUENCE_PATTERN", search, copy, paste, m_matches.iloc[0])
 
     return {
         "search_to_copy_time": round(search_to_copy_time, 2),
@@ -257,7 +296,7 @@ def extract_sequence_features(session_df: pd.DataFrame) -> Dict[str, Any]:
     }
 
 
-def extract_all_session_features(session_id: str, session_df: pd.DataFrame) -> Dict[str, Any]:
+def extract_all_session_features(session_id: str, session_df: pd.DataFrame, references=None) -> Dict[str, Any]:
     """Combine all feature extractors into a single feature row dictionary."""
     features = {"session_id": session_id}
     if not session_df.empty:
@@ -265,11 +304,11 @@ def extract_all_session_features(session_id: str, session_df: pd.DataFrame) -> D
     else:
         features["student_id"] = ""
 
-    features.update(extract_application_features(session_df))
-    features.update(extract_browser_features(session_df))
-    features.update(extract_clipboard_features(session_df))
+    features.update(extract_application_features(session_df, references))
+    features.update(extract_browser_features(session_df, references))
+    features.update(extract_clipboard_features(session_df, references))
     features.update(extract_file_features(session_df))
     features.update(extract_timing_features(session_df))
-    features.update(extract_sequence_features(session_df))
+    features.update(extract_sequence_features(session_df, references))
 
     return features

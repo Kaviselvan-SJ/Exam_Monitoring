@@ -13,12 +13,15 @@ if backend_app_dir not in sys.path:
 
 from main import app
 
-client = TestClient(app)
+from online_test_support import staff_headers, assign_student
+from zoneinfo import ZoneInfo
 
 
-def test_full_faculty_exam_session_end_to_end_flow():
+def test_full_faculty_exam_session_end_to_end_flow(online_client):
     """Verify complete end-to-end data flow for faculty exam creation, student join, live telemetry streaming, risk analysis, LLM review, force-end, and audit reporting."""
 
+    client = online_client
+    staff_headers(client, email="faculty@institution.edu", password="FacultyPass123!")
     # 1. Staff / Faculty Login
     staff_resp = client.post(
         "/api/v1/auth/staff/login",
@@ -34,7 +37,7 @@ def test_full_faculty_exam_session_end_to_end_flow():
 
     # 2. Faculty Creates Examination Session (IST Schedule for current active window)
     now_utc = datetime.now(timezone.utc)
-    today_str = now_utc.strftime("%Y-%m-%d")
+    today_str = now_utc.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
     
     unique_suffix = uuid.uuid4().hex[:6]
     sess_code = f"E2E_SESS_{unique_suffix}"
@@ -58,6 +61,8 @@ def test_full_faculty_exam_session_end_to_end_flow():
     session_id = created_sess["session_id"]
     assert created_sess["session_code"] == sess_code
 
+    client.headers["Authorization"] = f"Bearer {staff_token}"
+    assign_student(session_id, f"23CSE_{unique_suffix}", "Integration Test Student", "StudentPass123!")
     # 3. Student Joins Examination Session
     student_join_resp = client.post(
         "/api/v1/auth/student/login",
@@ -73,6 +78,7 @@ def test_full_faculty_exam_session_end_to_end_flow():
     assert join_data["status"] == "success"
     student_id = join_data["student_id"]
 
+    student_headers = {"Authorization": "Bearer " + join_data["token"]}
     # 4. Stream Telemetry Events
     events_payload = [
         {
@@ -114,12 +120,13 @@ def test_full_faculty_exam_session_end_to_end_flow():
     ]
 
     for evt in events_payload:
-        resp = client.post("/api/v1/events", json=evt)
+        resp = client.post("/api/v1/events", json=evt, headers=student_headers)
         assert resp.status_code in (200, 201)
 
     # 5. Heartbeat Ping (Active Session)
     hb_resp = client.post(
         "/api/v1/events/heartbeat",
+        headers=student_headers,
         json={"exam_session_id": session_id, "student_id": student_id, "status": "MONITORING"},
     )
     assert hb_resp.status_code == 200
@@ -160,6 +167,7 @@ def test_full_faculty_exam_session_end_to_end_flow():
     # 10. Heartbeat Ping after End (Returns ENDED)
     hb_end_resp = client.post(
         "/api/v1/events/heartbeat",
+        headers=student_headers,
         json={"exam_session_id": session_id, "student_id": student_id, "status": "MONITORING"},
     )
     assert hb_end_resp.status_code == 200

@@ -59,6 +59,7 @@ def _to_staff_response(staff: StaffUser) -> StaffUserResponse:
         name=staff.name,
         email=staff.email,
         role=staff.role,
+        department=staff.department,
         is_active=bool(getattr(staff, "is_active", True)),
         is_online=is_online,
         last_login=staff.last_login.isoformat() if staff.last_login else None,
@@ -74,8 +75,8 @@ def get_admin_dashboard(
     db: Session = Depends(get_db),
     admin_user: Dict[str, Any] = Depends(require_admin),
 ):
-    """Retrieve system-wide administrative statistics, real-time staff presence, and activity telemetry."""
-    all_staff_records = db.query(StaffUser).order_by(StaffUser.created_at.desc()).all()
+    """Retrieve institution-scoped administrative statistics, real-time staff presence, and activity telemetry."""
+    all_staff_records = db.query(StaffUser).filter(StaffUser.institution_id == admin_user["institution_id"]).order_by(StaffUser.created_at.desc()).all()
     all_staff_responses = [_to_staff_response(s) for s in all_staff_records]
 
     total_staff = len(all_staff_responses)
@@ -85,20 +86,27 @@ def get_admin_dashboard(
     online_count = len(currently_online_staff)
 
     # Active exam sessions count
-    active_sessions_count = db.query(ExamSessionDB).filter(ExamSessionDB.status == "ACTIVE").count()
+    now = datetime.now(timezone.utc)
+    active_sessions_count = db.query(ExamSessionDB).filter(
+        ExamSessionDB.institution_id == admin_user["institution_id"],
+        ExamSessionDB.status.notin_(("ENDED", "CANCELLED")),
+        ExamSessionDB.start_time <= now,
+        ExamSessionDB.end_time > now,
+    ).count()
 
     # Total students
-    total_students = db.query(Student).count()
+    total_students = db.query(Student).filter(Student.institution_id == admin_user["institution_id"]).count()
 
     # Recent staff activity logs
-    recent_logs = db.query(AuditLogDB).filter(
+    recent_logs = db.query(AuditLogDB).join(StaffUser, StaffUser.staff_id == AuditLogDB.actor_id).filter(
+        StaffUser.institution_id == admin_user["institution_id"],
         AuditLogDB.actor_role.in_(["STAFF", "FACULTY", "ADMIN"])
     ).order_by(AuditLogDB.timestamp.desc()).limit(20).all()
 
+    staff_names = {staff.staff_id: staff.name for staff in all_staff_records}
     formatted_activity = []
     for log in recent_logs:
-        actor_user = db.query(StaffUser).filter(StaffUser.staff_id == log.actor_id).first()
-        actor_name = actor_user.name if actor_user else log.actor_id
+        actor_name = staff_names.get(log.actor_id, log.actor_id)
         formatted_activity.append({
             "log_id": log.log_id,
             "timestamp": log.timestamp.isoformat() if log.timestamp else None,
@@ -153,9 +161,11 @@ def create_staff_user(
     staff_id = f"STAFF-{uuid.uuid4().hex[:8].upper()}"
     new_staff = StaffUser(
         staff_id=staff_id,
+        institution_id=admin_user["institution_id"],
         username=username,
         name=req.name.strip(),
         email=email,
+        department=(req.department or "").strip() or None,
         hashed_password=hash_password(req.password),
         role=req.role.upper() if req.role.upper() in ("ADMIN", "STAFF") else "STAFF",
         is_active=True,
@@ -185,7 +195,7 @@ def list_all_staff(
     admin_user: Dict[str, Any] = Depends(require_admin),
 ):
     """List all staff accounts in the system with their status and presence."""
-    staff_records = db.query(StaffUser).order_by(StaffUser.created_at.desc()).all()
+    staff_records = db.query(StaffUser).filter(StaffUser.institution_id == admin_user["institution_id"]).order_by(StaffUser.created_at.desc()).all()
     return [_to_staff_response(s) for s in staff_records]
 
 
@@ -197,7 +207,8 @@ def update_staff_account(
     admin_user: Dict[str, Any] = Depends(require_admin),
 ):
     """Administrator updates staff profile, toggles active/inactive state, or changes roles."""
-    staff = db.query(StaffUser).filter(StaffUser.staff_id == staff_id).first()
+    staff = db.query(StaffUser).filter(StaffUser.staff_id == staff_id,
+                                        StaffUser.institution_id == admin_user["institution_id"]).first()
     if not staff:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Staff user '{staff_id}' not found.")
 
@@ -209,6 +220,9 @@ def update_staff_account(
         staff.role = req.role.upper()
     if req.is_active is not None:
         staff.is_active = req.is_active
+    if req.password or req.is_active is False or req.role:
+        staff.is_online = False
+        staff.last_login = None
     if req.password:
         staff.hashed_password = hash_password(req.password)
 

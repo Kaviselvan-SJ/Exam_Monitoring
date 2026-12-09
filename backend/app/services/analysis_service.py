@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import sys
@@ -14,10 +13,11 @@ for module in ["data-pipeline/src", "ml/src", "risk_engine/src"]:
 
 try:
     from cleaning import clean_events_dataframe
-    from features import extract_all_session_features
+    from features import extract_all_session_features, observed_ai_navigation
 except ImportError:
     clean_events_dataframe = None
     extract_all_session_features = None
+    observed_ai_navigation = None
 
 try:
     from inference import BehavioralInferenceEngine
@@ -26,10 +26,8 @@ except ImportError:
 
 try:
     from scoring import RiskScoringEngine
-    from risk_schemas import ScoringConfig
 except ImportError:
     RiskScoringEngine = None
-    ScoringConfig = None
 
 logger = logging.getLogger(__name__)
 
@@ -58,79 +56,75 @@ class SessionAnalysisService:
     def analyze_session_events(
         self, session_id: str, student_id: str, raw_events: List[Dict[str, Any]]
     ) -> Dict[str, Any]:
-        """Process raw events, calculate feature vector, run ML inference and Risk Engine, return structured results."""
-        if not raw_events:
-            return self._default_empty_analysis(session_id, student_id)
-
-        try:
-            # 1. Clean & Normalize Events
-            df_raw = pd.DataFrame(raw_events)
-            if clean_events_dataframe and not df_raw.empty:
-                df_clean = clean_events_dataframe(df_raw)
-            else:
-                df_clean = df_raw
-
-            # 2. Extract Behavioral Features
-            if extract_all_session_features and not df_clean.empty:
-                features = extract_all_session_features(session_id, df_clean)
-            else:
-                features = {"session_id": session_id, "student_id": student_id}
-
-            features["session_id"] = session_id
-            features["student_id"] = student_id
-
-            # 3. Machine Learning Inference
-            ml_result = {}
-            if self.inference_engine:
-                try:
-                    ml_result = self.inference_engine.predict_session(features)
-                except Exception as e:
-                    logger.warning("ML prediction failed for session %s: %s", session_id, e)
-
-            predicted_label = ml_result.get("predicted_label", "NORMAL")
-            probabilities = ml_result.get("probabilities", {"NORMAL": 0.95, "SUSPICIOUS": 0.05})
-            anomaly_score = ml_result.get("anomaly_risk_score", 0.05)
-
-            # 4. Risk Engine Scoring & Indicators
-            if self.risk_engine:
-                score_result = self.risk_engine.calculate_session_risk(
-                    features=features,
-                    ml_predicted_label=predicted_label,
-                    ml_probabilities=probabilities,
-                    anomaly_risk_score=anomaly_score,
-                )
-                res_dict = score_result.model_dump()
-                res_dict["features"] = features
-                return res_dict
-            else:
-                # Fallback calculation
-                comp_score = float(ml_result.get("composite_risk_score", 0.10))
-                return {
-                    "session_id": session_id,
-                    "student_id": student_id,
-                    "risk_score": comp_score,
-                    "risk_level": "LOW" if comp_score < 0.3 else ("MEDIUM" if comp_score < 0.6 else "HIGH"),
-                    "ml_predicted_label": predicted_label,
-                    "indicators": [],
-                    "explanation": f"Session processed with risk score {comp_score:.2f}.",
-                    "features": features,
-                }
-
-        except Exception as e:
-            logger.error("Error analyzing session %s: %s", session_id, e, exc_info=True)
-            return self._default_empty_analysis(session_id, student_id)
-
-    def _default_empty_analysis(self, session_id: str, student_id: str) -> Dict[str, Any]:
-        return {
+        result = {
             "session_id": session_id,
             "student_id": student_id,
-            "risk_score": 0.0,
-            "risk_level": "LOW",
-            "ml_predicted_label": "NORMAL",
+            "analysis_status": "NO_EVIDENCE",
+            "ml_status": "NOT_RUN",
+            "risk_score": None,
+            "risk_level": None,
+            "ml_predicted_label": None,
+            "ml_probabilities": None,
+            "ml_anomaly_score": None,
+            "model_version": None,
+            "analysis_version": "behavioral-v2",
             "indicators": [],
-            "explanation": "No telemetry events captured yet for this examination session.",
             "features": {},
+            "coverage": {"received": len(raw_events), "analyzed": 0},
+            "total_events": 0,
+            "explanation": "No usable behavioral events were captured for analysis.",
         }
+        behavior = [event for event in raw_events
+                    if event.get("event_type") not in ("STUDENT_SUBMITTED", "EXAM_ENDED")]
+        if not behavior:
+            return result
+        if not (clean_events_dataframe and extract_all_session_features and self.risk_engine):
+            result.update(analysis_status="UNAVAILABLE", explanation="The analysis pipeline is unavailable.")
+            return result
+
+        try:
+            clean = clean_events_dataframe(pd.DataFrame(behavior))
+            count = len(clean)
+            result.update(total_events=count, coverage={"received": len(raw_events), "analyzed": count})
+            if not count:
+                return result
+            references = {}
+            features = extract_all_session_features(session_id, clean, references)
+            features.update(session_id=session_id, student_id=student_id)
+            result.update(analysis_status="READY", ml_status="UNAVAILABLE", features=features,
+                          explanation="Rule findings are available. The machine-learning result is unavailable.")
+            prediction = None
+            if self.inference_engine:
+                try:
+                    prediction = self.inference_engine.predict_session(features)
+                except Exception:
+                    logger.warning("Inference failed for session %s", session_id, exc_info=True)
+
+            score = self.risk_engine.calculate_session_risk(
+                features=features,
+                ml_predicted_label=prediction["predicted_label"] if prediction else "UNKNOWN",
+                ml_probabilities=prediction["probabilities"] if prediction else None,
+                anomaly_risk_score=prediction["anomaly_risk_score"] if prediction else 0,
+            )
+            result["indicators"] = [
+                {**indicator.model_dump(mode="json"),
+                 "evidence_event_ids": sorted(references.get(indicator.type, set()))}
+                for indicator in score.indicators
+            ]
+            if prediction:
+                result.update(
+                    ml_status="AVAILABLE", risk_score=score.risk_score, risk_level=score.risk_level.value,
+                    ml_predicted_label=prediction["predicted_label"], ml_probabilities=prediction["probabilities"],
+                    ml_anomaly_score=prediction["anomaly_risk_score"],
+                    anomaly_method="isolation_forest_inverted_sample_score_v1",
+                    model_version=self.inference_engine.model_version, explanation=score.explanation,
+                )
+            return result
+        except Exception:
+            logger.exception("Analysis pipeline failed for session %s", session_id)
+            result.update(analysis_status="UNAVAILABLE", ml_status="UNAVAILABLE",
+                          explanation="Analysis failed before a result could be produced.")
+            return result
 
 
 default_analysis_service = SessionAnalysisService()

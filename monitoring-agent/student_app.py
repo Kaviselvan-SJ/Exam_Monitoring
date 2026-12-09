@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import urllib.request
+from core.online_http import open_online_request
 import urllib.error
 
 # Ensure current directory is in sys.path
@@ -28,7 +29,7 @@ def student_login_request(backend_url: str, session_id: str, roll_number: str, n
 
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with open_online_request(req, timeout=8.0) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         error_body = e.read().decode("utf-8")
@@ -40,31 +41,32 @@ def student_login_request(backend_url: str, session_id: str, roll_number: str, n
         raise Exception(msg)
 
 
-def send_heartbeat_ping(backend_url: str, exam_session_id: str, student_id: str) -> dict:
+def send_heartbeat_ping(backend_url: str, exam_session_id: str, student_id: str, token: str, health: dict) -> dict:
     """Ping backend heartbeat endpoint."""
     url = f"{backend_url}/events/heartbeat"
     payload = json.dumps({
         "exam_session_id": exam_session_id,
         "student_id": student_id,
-        "status": "MONITORING"
+        **health
     }).encode("utf-8")
 
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with open_online_request(req, timeout=5.0) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception:
         return {"session_status": "ACTIVE"}
 
 
-def start_heartbeat_loop(agent: MonitoringAgent, backend_url: str, exam_session_id: str, student_id: str, stop_event: threading.Event):
+def start_heartbeat_loop(agent: MonitoringAgent, backend_url: str, exam_session_id: str, student_id: str, token: str, deadline: float, stop_event: threading.Event):
     """Periodic background thread for heartbeat monitoring and automated session termination check."""
     while not stop_event.is_set():
-        time.sleep(10)
-        if stop_event.is_set():
-            break
-        res = send_heartbeat_ping(backend_url, exam_session_id, student_id)
-        if res.get("session_status") == "ENDED":
+        if time.monotonic() >= deadline:
+            agent.stop()
+            stop_event.set()
+            return
+        res = send_heartbeat_ping(backend_url, exam_session_id, student_id, token, agent.capture_health())
+        if res.get("session_status") in ("ENDED", "CANCELLED") or res.get("message") == "SUBMITTED":
             logger.info("Authoritative backend signal: Examination session HAS ENDED or was terminated by faculty.")
             print("\n==================================================================")
             print("  EXAMINATION SESSION CONCLUDED — AUTOMATED TERMINATION SIGNAL RECEIVE  ")
@@ -73,7 +75,8 @@ def start_heartbeat_loop(agent: MonitoringAgent, backend_url: str, exam_session_
             print(" Shutting down background monitoring service...")
             agent.stop()
             stop_event.set()
-            os._exit(0)
+            return
+        stop_event.wait(MonitoringAgent.heartbeat_delay(deadline))
 
 
 def main():
@@ -103,30 +106,7 @@ def main():
         print(f"[SUCCESS] Connected to active session: '{session_name}' ({session_id})")
     except Exception as e:
         print(f"\n[AUTHENTICATION / SESSION ERROR]: {e}")
-        print("[INFO] Fallback offline evaluation mode activated for testing.")
-        session_id = session_id_input
-        student_id = f"STU-{roll_number.upper()}"
-        session_name = session_id_input
-        end_time_ist = "12:00 PM IST"
-
-    # Save active session configuration
-    config_dir = os.path.join(os.path.dirname(__file__), "config")
-    os.makedirs(config_dir, exist_ok=True)
-    config_path = os.path.join(config_dir, "active_session.json")
-
-    config_data = {
-        "student_id": student_id,
-        "roll_number": roll_number,
-        "student_name": name,
-        "session_id": session_id,
-        "exam_session_id": session_id,
-        "poll_interval_seconds": 2.0,
-        "raw_log_path": "data/raw/session_events.jsonl",
-        "exam_directory": "data/exam_workspace"
-    }
-
-    with open(config_path, "w", encoding="utf-8") as f:
-        json.dump(config_data, f, indent=2)
+        return
 
     print("\n==================================================================")
     print("                    ACADEMIC INTEGRITY MONITORING                 ")
@@ -142,12 +122,13 @@ def main():
     print(" You cannot stop monitoring during the active examination.")
     print("==================================================================\n")
 
-    agent = MonitoringAgent(config_path=config_path)
+    agent = MonitoringAgent.for_online_exam(auth_res, backend_url)
 
     stop_event = threading.Event()
     hb_thread = threading.Thread(
         target=start_heartbeat_loop,
-        args=(agent, backend_url, session_id, student_id, stop_event),
+        args=(agent, backend_url, session_id, student_id, auth_res["token"],
+              MonitoringAgent.online_deadline(auth_res), stop_event),
         daemon=True,
     )
     hb_thread.start()

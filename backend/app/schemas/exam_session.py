@@ -1,13 +1,14 @@
-from typing import Any, Dict, List, Optional
+from typing import Literal, Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
 class CreateExamSessionRequest(BaseModel):
+    lab_id: Optional[str] = Field(None, max_length=64)
     session_name: str = Field(..., json_schema_extra={"example": "Python_lab_sec2_batch1"})
     session_code: str = Field(..., json_schema_extra={"example": "Python_lab_sec2_batch1"})
     exam_type: str = Field("Programming Lab", json_schema_extra={"example": "Programming Lab"})
     description: Optional[str] = Field(None, json_schema_extra={"example": "End semester programming lab examination"})
-    exam_question: Optional[str] = Field(None, json_schema_extra={"example": "Implement a Python program to read a list of integers, sort the values using an appropriate algorithm, and display the sorted result."})
+    exam_question: Optional[str] = Field(None, max_length=10000, json_schema_extra={"example": "Implement a Python program to read a list of integers, sort the values using an appropriate algorithm, and display the sorted result."})
     start_date: str = Field(..., json_schema_extra={"example": "2026-08-23"})
     start_time: str = Field(..., json_schema_extra={"example": "10:00 AM"})
     end_date: str = Field(..., json_schema_extra={"example": "2026-08-23"})
@@ -19,9 +20,13 @@ class CreateExamSessionRequest(BaseModel):
     notify_on_blocked_app: bool = Field(True)
     notify_on_blocked_website: bool = Field(True)
     notify_on_exam_ended: bool = Field(True)
+    capture_clipboard_text: bool = False
 
 
 class ExamSessionResponse(BaseModel):
+    institution_id: str
+    lab_id: Optional[str] = None
+    lab_name: Optional[str] = None
     session_id: str
     session_code: str
     session_name: str
@@ -52,6 +57,7 @@ class ExamSessionResponse(BaseModel):
     notify_on_blocked_app: bool = True
     notify_on_blocked_website: bool = True
     notify_on_exam_ended: bool = True
+    capture_clipboard_text: bool = False
 
 
 
@@ -67,5 +73,15 @@ class ForceEndSessionRequest(BaseModel):
 
 
 class UpdateStudentReviewRequest(BaseModel):
-    review_status: str = Field(..., json_schema_extra={"example": "REVIEWED"})
-    notes: Optional[str] = Field(None, json_schema_extra={"example": "Verified code timeline; copy latency was due to specs documentation lookup."})
+    assessment_id: Optional[str] = Field(None, max_length=64)
+    review_status: Literal["UNREVIEWED", "UNDER_REVIEW", "REVIEWED", "CLEARED", "FLAGGED_FOR_FURTHER_REVIEW"] = Field(..., json_schema_extra={"example": "REVIEWED"})
+    notes: Optional[str] = Field(None, max_length=10000, json_schema_extra={"example": "Verified code timeline; copy latency was due to specs documentation lookup."})
+
+
+class RequestStudentLLMReviewRequest(BaseModel):
+    exam_question: Optional[str] = Field(None, max_length=10000, json_schema_extra={"example": "Implement a Python function to sort a list using quicksort."})
+
+
+
+class ExamRosterRequest(BaseModel):
+    roll_number: str = Field(min_length=1, max_length=64)

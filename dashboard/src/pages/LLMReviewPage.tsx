@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   ArrowLeft,
   Sparkles,
@@ -15,10 +15,13 @@ import {
   Activity,
   Layers,
 } from 'lucide-react';
-import { LLMReviewResult, StudentExamSession, ReviewStatus, ExamSession } from '../types';
+import { LLMReviewResult, ReviewHistory, StudentExamSession, ReviewStatus, ExamSession } from '../types';
 import {
   requestStudentLLMReview,
   fetchStudentSessionDetails,
+  fetchStudentLLMReview,
+  fetchReviewHistory,
+  fetchSessionStudents,
   updateStudentReviewStatus,
   fetchExamSessionById,
 } from '../api/client';
@@ -29,40 +32,60 @@ export const LLMReviewPage: React.FC = () => {
 
   const [session, setSession] = useState<ExamSession | null>(null);
   const [student, setStudent] = useState<StudentExamSession | null>(null);
+  const [sessionStudents, setSessionStudents] = useState<StudentExamSession[]>([]);
+  const [history, setHistory] = useState<ReviewHistory | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
   const [review, setReview] = useState<LLMReviewResult | null>(null);
+  const [customQuestion, setCustomQuestion] = useState<string>('');
+  const [isEditingQuestion, setIsEditingQuestion] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
+  const [initializing, setInitializing] = useState(true);
   const [updating, setUpdating] = useState<boolean>(false);
 
-  const [selectedStatus, setSelectedStatus] = useState<ReviewStatus>('REVIEWED');
+  const [selectedStatus, setSelectedStatus] = useState<ReviewStatus>('UNREVIEWED');
   const [notes, setNotes] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const loadData = async () => {
     if (!sessionId || !studentId) return;
-    const [sessDetails, sDetails] = await Promise.all([
+    const [sessDetails, sDetails, existingReview, stuList, reviewHistory] = await Promise.all([
       fetchExamSessionById(sessionId),
       fetchStudentSessionDetails(sessionId, studentId),
+      fetchStudentLLMReview(sessionId, studentId),
+      fetchSessionStudents(sessionId),
+      fetchReviewHistory(sessionId, studentId),
     ]);
     setSession(sessDetails);
+    setHistory(reviewHistory);
+    setReview(existingReview);
     setStudent(sDetails);
+    setSessionStudents(stuList || []);
+    setCustomQuestion(existingReview?.exam_question ?? sessDetails?.exam_question ?? "");
+
     if (sDetails?.review_status) {
       setSelectedStatus(sDetails.review_status);
     }
-    if (sDetails?.review_notes) {
-      setNotes(sDetails.review_notes);
-    }
+    setNotes(sDetails?.review_notes ?? "");
   };
 
   useEffect(() => {
-    loadData();
+    void loadData().finally(() => setInitializing(false));
   }, [sessionId, studentId]);
 
   const handleGenerateReview = async () => {
     if (!sessionId || !studentId) return;
     setLoading(true);
     setSuccessMsg(null);
-    const res = await requestStudentLLMReview(sessionId, studentId);
-    setReview(res);
+    setReviewError(null);
+    const qToSend = customQuestion.trim() || undefined;
+    const res = await requestStudentLLMReview(sessionId, studentId, qToSend);
+    if (res) {
+      setReview(res);
+      setHistory(await fetchReviewHistory(sessionId, studentId));
+      setReviewError(null);
+    } else {
+      setReviewError("Assessment could not be generated. Check evidence coverage and try again.");
+    }
     setLoading(false);
   };
 
@@ -70,23 +93,34 @@ export const LLMReviewPage: React.FC = () => {
     if (!sessionId || !studentId) return;
     setUpdating(true);
     setSuccessMsg(null);
-    const ok = await updateStudentReviewStatus(sessionId, studentId, selectedStatus, notes);
+    setReviewError(null);
+    const ok = await updateStudentReviewStatus(sessionId, studentId, selectedStatus, notes, review?.review_id);
     if (ok) {
       setSuccessMsg('Faculty audit record updated successfully.');
       await loadData();
     } else {
-      alert('Failed to update audit record.');
+      setReviewError('The decision could not be saved. Try again.');
     }
     setUpdating(false);
   };
 
-  const assignedQuestion = review?.exam_question || session?.exam_question;
+  const assignedQuestion = customQuestion || review?.exam_question || session?.exam_question;
+
+  if (initializing) return <p role="status">Loading the student assessment…</p>;
+  if (!session || !student) return (
+    <section className="workspace-stack">
+      <h1>Student assessment unavailable</h1>
+      <p className="inline-error" role="alert">The examination or candidate could not be loaded.</p>
+      <Link to={session ? `/sessions/${sessionId}` : '/sessions'}>Back to {session ? 'exam roster' : 'examinations'}</Link>
+    </section>
+  );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', maxWidth: '1100px', margin: '0 auto', paddingBottom: '40px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', minWidth: 0, maxWidth: '1100px', margin: '0 auto', paddingBottom: '40px', overflowWrap: 'anywhere' }}>
+      {reviewError && <p role="alert" className="inline-error">{reviewError}</p>}
       {/* Header Navigation */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+        <div className="workspace-heading-group">
           <button
             className="btn-secondary"
             onClick={() => navigate(`/sessions/${sessionId}`)}
@@ -101,14 +135,42 @@ export const LLMReviewPage: React.FC = () => {
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
               Candidate: <strong style={{ color: '#FFF' }}>{student?.name || studentId}</strong> (Roll: {student?.roll_number || 'N/A'}) | Session: {session?.session_name || sessionId}
             </p>
+            {sessionStudents.length > 0 && (
+              <div className="workspace-controls" style={{ marginTop: '6px' }}>
+                <label htmlFor="assessment-candidate">Switch candidate</label>
+                <select
+                  id="assessment-candidate"
+                  value={studentId}
+                  onChange={(e) => navigate(`/sessions/${sessionId}/students/${e.target.value}/llm-review`)}
+                  style={{
+                    padding: '4px 10px',
+                    backgroundColor: '#1E293B',
+                    color: '#F8FAFC',
+                    colorScheme: 'dark',
+                    borderRadius: '6px',
+                    border: '1px solid rgba(255,255,255,0.18)',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    maxWidth: '100%',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {sessionStudents.map((s) => (
+                    <option key={s.student_id} value={s.student_id} style={{ backgroundColor: '#1E293B', color: '#F8FAFC' }}>
+                      {s.name} ({s.roll_number}) — {s.review_status}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </div>
 
         <button
           className="btn-primary"
           onClick={handleGenerateReview}
-          disabled={loading}
-          style={{ background: 'linear-gradient(135deg, #8B5CF6, #6366F1)', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px' }}
+          disabled={loading || updating}
+          style={{ background: '#395bad', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px' }}
         >
           <Sparkles size={16} /> {loading ? 'Analyzing Telemetry Evidence...' : 'Generate AI Assessment'}
         </button>
@@ -124,19 +186,63 @@ export const LLMReviewPage: React.FC = () => {
 
       {/* Grounding Context: Assigned Lab / Exam Question */}
       <div className="glass-card" style={{ padding: '20px 24px', borderLeft: '4px solid #3B82F6' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-          <BookOpen size={18} color="#38BDF8" />
-          <h3 style={{ fontSize: '0.9rem', fontWeight: 700, color: '#38BDF8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Assigned Exam / Lab Question Context
-          </h3>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <BookOpen size={18} color="#38BDF8" />
+            <h3 style={{ fontSize: '0.9rem', fontWeight: 700, color: '#38BDF8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              Assigned Exam / Lab Question Context
+            </h3>
+          </div>
+          <button
+            onClick={() => setIsEditingQuestion(!isEditingQuestion)}
+            style={{
+              background: isEditingQuestion ? 'rgba(59, 130, 246, 0.2)' : 'rgba(255,255,255,0.06)',
+              border: '1px solid rgba(255,255,255,0.2)',
+              borderRadius: '6px',
+              color: isEditingQuestion ? '#60A5FA' : '#94A3B8',
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              padding: '4px 10px',
+              cursor: 'pointer',
+            }}
+          >
+            {isEditingQuestion ? 'Done Editing' : 'Edit / Refine Question'}
+          </button>
         </div>
-        {assignedQuestion ? (
+
+        {isEditingQuestion ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <textarea
+              aria-label="Assessment question"
+              maxLength={10000}
+              value={customQuestion}
+              onChange={(e) => setCustomQuestion(e.target.value)}
+              placeholder="Enter or refine the examination question to evaluate candidate telemetry against..."
+              rows={4}
+              style={{
+                width: '100%',
+                padding: '12px 14px',
+                backgroundColor: '#0F172A',
+                color: '#F8FAFC',
+                colorScheme: 'dark',
+                borderRadius: '8px',
+                border: '1px solid rgba(59, 130, 246, 0.5)',
+                fontSize: '0.9rem',
+                lineHeight: 1.5,
+                outline: 'none',
+              }}
+            />
+            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              This question supplies context for the next assessment revision.
+            </p>
+          </div>
+        ) : assignedQuestion ? (
           <div style={{ background: 'rgba(15, 23, 42, 0.6)', padding: '14px 18px', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)', color: '#F1F5F9', fontSize: '0.92rem', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
             {assignedQuestion}
           </div>
         ) : (
           <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', fontStyle: 'italic' }}>
-            Standard examination session (no specific custom lab question configured).
+            Standard examination session (no specific custom lab question configured). Click 'Edit / Refine Question' to add one.
           </div>
         )}
       </div>
@@ -147,7 +253,7 @@ export const LLMReviewPage: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
             <Activity size={32} color="#8B5CF6" className="animate-spin" />
             <div style={{ fontSize: '1rem', color: '#F8FAFC', fontWeight: 600 }}>Analyzing student telemetry timeline...</div>
-            <div style={{ fontSize: '0.85rem' }}>Grounded in process lifecycle, window titles, URLs, clipboard interactions, and ML risk indicators.</div>
+            <div style={{ fontSize: '0.85rem' }}>Uses selected observations, rule findings and available model results.</div>
           </div>
         </div>
       ) : review ? (
@@ -162,43 +268,50 @@ export const LLMReviewPage: React.FC = () => {
                 </div>
               </div>
               <div className="glass-card" style={{ padding: '16px' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Blocked App Violations</span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Restricted App Detections</span>
                 <div style={{ fontSize: '1.4rem', fontWeight: 800, color: (review.evidence_summary.blocked_application_violations || 0) > 0 ? '#EF4444' : '#10B981', marginTop: '4px' }}>
                   {review.evidence_summary.blocked_application_violations ?? 0}
                 </div>
               </div>
               <div className="glass-card" style={{ padding: '16px' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Blocked Web Violations</span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Restricted Site Attempts</span>
                 <div style={{ fontSize: '1.4rem', fontWeight: 800, color: (review.evidence_summary.blocked_website_violations || 0) > 0 ? '#EF4444' : '#10B981', marginTop: '4px' }}>
                   {review.evidence_summary.blocked_website_violations ?? 0}
                 </div>
               </div>
               <div className="glass-card" style={{ padding: '16px' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Rule Violations</span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Rule Findings</span>
                 <div style={{ fontSize: '1.4rem', fontWeight: 800, color: (review.evidence_summary.rules_triggered_count || 0) > 0 ? '#F59E0B' : '#10B981', marginTop: '4px' }}>
                   {review.evidence_summary.rules_triggered_count ?? 0}
                 </div>
               </div>
-              <div className="glass-card" style={{ padding: '16px' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Model Confidence</span>
-                <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#8B5CF6', marginTop: '4px' }}>
-                  {Math.round((review.confidence || 0.85) * 100)}%
-                </div>
-              </div>
+
             </div>
           )}
+
+          <section aria-label="Assessment provenance">
+            <h2>Assessment provenance</h2>
+            <p>Question used: {review.exam_question ?? "No question supplied"}</p>
+            {review.provenance ? (
+              <>
+                <p>{review.provenance.provider} / {review.provenance.model}</p>
+                <p>Requested by {review.provenance.requester_id} / {new Date(review.provenance.snapshot_at).toLocaleString()}</p>
+                <p>Selected {review.provenance.selected_events} of {review.provenance.total_events} recorded events.</p>
+              </>
+            ) : <p>This earlier revision has no recorded provenance.</p>}
+          </section>
 
           {/* Assessment Output Card */}
           <div className="glass-card" style={{ padding: '24px', borderLeft: '4px solid #8B5CF6', display: 'flex', flexDirection: 'column', gap: '18px' }}>
             <div>
               <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#A78BFA', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Objective Behavioral Assessment
+                Assisted assessment
               </span>
               <p style={{ fontSize: '0.96rem', color: '#FFF', marginTop: '8px', lineHeight: 1.6 }}>{review.assessment}</p>
             </div>
 
             {/* Observations & Potential Concerns */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            <div className="workspace-columns">
               <div style={{ padding: '16px', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                   <Layers size={16} color="#60A5FA" />
@@ -237,7 +350,7 @@ export const LLMReviewPage: React.FC = () => {
             </div>
 
             {/* Plausible Benign Explanations & Uncertainty */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            <div className="workspace-columns">
               <div style={{ padding: '16px', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
                   <CheckCircle2 size={16} color="#34D399" />
@@ -274,12 +387,7 @@ export const LLMReviewPage: React.FC = () => {
                 <div style={{ fontSize: '1rem', fontWeight: 800, color: '#38BDF8', marginTop: '2px' }}>{review.recommended_action}</div>
               </div>
 
-              <div style={{ textAlign: 'right' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Assigned Model Confidence</span>
-                <div style={{ fontSize: '1rem', fontWeight: 800, color: '#A78BFA', marginTop: '2px' }}>
-                  {Math.round((review.confidence || 0.85) * 100)}% Confidence
-                </div>
-              </div>
+
             </div>
           </div>
 
@@ -291,25 +399,18 @@ export const LLMReviewPage: React.FC = () => {
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {review.relevant_events.map((ev, idx) => (
-                  <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '14px', padding: '8px 12px', background: 'rgba(255,255,255,0.02)', borderRadius: '6px', fontSize: '0.82rem' }}>
-                    <span style={{ color: 'var(--text-muted)', fontFamily: 'monospace' }}>{ev.timestamp ? ev.timestamp.substring(11, 19) : '--:--:--'}</span>
-                    <span style={{ fontWeight: 600, color: '#FFF' }}>{ev.event}</span>
-                    {ev.detail && <span style={{ color: 'var(--text-secondary)' }}>— {ev.detail}</span>}
+                  <div key={idx} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '8px 12px', background: 'rgba(255,255,255,0.02)', borderRadius: '6px', fontSize: '0.82rem' }}>
+                    <span style={{ color: 'var(--text-muted)', fontFamily: 'monospace' }}>{ev.timestamp ? (Number.isNaN(Date.parse(ev.timestamp)) ? ev.timestamp : new Date(ev.timestamp).toLocaleString()) : '--:--:--'}</span>
+                    {ev.event_id ? (
+                      <Link to={`/sessions/${sessionId}/students/${studentId}/timeline?event=${encodeURIComponent(ev.event_id)}`}>{ev.event}</Link>
+                    ) : <strong>{ev.event}</strong>}
+                    {(ev.significance || ev.detail) && <span style={{ color: 'var(--text-secondary)' }}>— {ev.significance || ev.detail}</span>}
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Raw Evidence Payload Viewer */}
-          <div className="glass-card" style={{ padding: '20px 24px' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <FileText size={16} color="#6366F1" /> Grounded Evidence Payload Evaluated
-            </h3>
-            <pre style={{ padding: '14px', background: 'rgba(0,0,0,0.4)', borderRadius: '8px', color: '#34D399', fontSize: '0.76rem', overflowX: 'auto', border: '1px solid rgba(255,255,255,0.06)' }}>
-              {JSON.stringify(review.evidence, null, 2)}
-            </pre>
-          </div>
         </div>
       ) : (
         <div className="glass-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -324,17 +425,18 @@ export const LLMReviewPage: React.FC = () => {
         </h3>
 
         {successMsg && (
-          <div style={{ padding: '12px 16px', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34D399', fontSize: '0.85rem', marginBottom: '16px' }}>
+          <div role="status" style={{ padding: '12px 16px', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', color: '#34D399', fontSize: '0.85rem', marginBottom: '16px' }}>
             {successMsg}
           </div>
         )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="decision-status" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Official Review Status *
             </label>
             <select
+              id="decision-status"
               value={selectedStatus}
               onChange={(e) => setSelectedStatus(e.target.value as ReviewStatus)}
               style={{
@@ -346,7 +448,8 @@ export const LLMReviewPage: React.FC = () => {
                 color: '#F8FAFC',
                 fontSize: '0.88rem',
                 fontWeight: 600,
-                outline: 'none',
+                colorScheme: 'dark',
+                cursor: 'pointer',
               }}
             >
               <option value="UNREVIEWED" style={{ backgroundColor: '#1E293B', color: '#F8FAFC' }}>
@@ -368,10 +471,12 @@ export const LLMReviewPage: React.FC = () => {
           </div>
 
           <div>
-            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+            <label htmlFor="decision-notes" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
               Faculty Audit Notes & Resolution Findings
             </label>
             <textarea
+              id="decision-notes"
+              maxLength={10000}
               rows={3}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -384,7 +489,6 @@ export const LLMReviewPage: React.FC = () => {
                 borderRadius: '8px',
                 color: '#F8FAFC',
                 fontSize: '0.85rem',
-                outline: 'none',
                 boxSizing: 'border-box',
               }}
             />
@@ -394,7 +498,7 @@ export const LLMReviewPage: React.FC = () => {
             <button
               className="btn-primary"
               onClick={handleSaveFacultyReview}
-              disabled={updating}
+              disabled={updating || loading}
               style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px' }}
             >
               <Send size={16} /> {updating ? 'Saving Audit Record...' : 'Save Official Decision Record'}
@@ -402,6 +506,39 @@ export const LLMReviewPage: React.FC = () => {
           </div>
         </div>
       </div>
+      <section aria-label="Review history">
+        <h2>Review history</h2>
+        {history === null ? <p>Review history is unavailable.</p> : (
+          <>
+            <h3>Assisted assessments</h3>
+            {history.reviews.length ? <ul style={{ paddingLeft: 20 }}>
+              {history.reviews.map(item => <li key={item.review_id}>
+                <button className="btn-secondary" disabled={loading || updating || item.review_id === review?.review_id}
+                  onClick={async () => {
+                    if (!sessionId || !studentId) return;
+                    const selected = await fetchStudentLLMReview(sessionId, studentId, item.review_id);
+                    if (selected) {
+                      setReview(selected);
+                      setCustomQuestion(selected.exam_question ?? session?.exam_question ?? '');
+                      setReviewError(null);
+                    }
+                    else setReviewError('This assessment revision could not be loaded.');
+                  }}>
+                  {new Date(item.created_at).toLocaleString()} / {item.provenance?.provider ?? 'legacy'}
+                </button>
+              </li>)}
+            </ul> : <p>No assisted assessments recorded.</p>}
+            <h3>Staff decisions</h3>
+            {history.staff_decisions.length ? <ul style={{ paddingLeft: 20 }}>
+              {history.staff_decisions.map(item => <li key={item.decision_id}>
+                <p>{new Date(item.created_at).toLocaleString()} / {item.review_status} / {item.author_id}</p>
+                {item.notes && <p>{item.notes}</p>}
+                {item.assessment_id && <small>Assessment {item.assessment_id}</small>}
+              </li>)}
+            </ul> : <p>No staff decisions recorded.</p>}
+          </>
+        )}
+      </section>
     </div>
   );
 };

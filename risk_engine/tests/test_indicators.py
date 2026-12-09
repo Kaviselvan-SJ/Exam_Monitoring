@@ -6,7 +6,7 @@ from risk_schemas import ScoringConfig, SeverityLevel
 def test_extract_indicators_high_severity():
     features = {
         "rapid_copy_paste_count": 5,
-        "external_site_count": 2,
+        "ai_site_visit_count": 2,
         "search_count": 6,
         "suspicious_sequence_count": 1,
     }
@@ -42,3 +42,10 @@ def test_extract_indicators_normal_session():
     )
 
     assert len(indicators) == 0
+
+
+def test_prediction_or_ordinary_search_is_not_an_observed_ai_visit():
+    findings = extract_behavioral_indicators(
+        {"external_site_count": 1, "search_count": 1}, ml_predicted_label="AI_ASSISTED",
+    )
+    assert "AI_SITE_INTERACTION" not in [finding.type for finding in findings]

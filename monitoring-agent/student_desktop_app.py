@@ -3,8 +3,11 @@ import logging
 import os
 import sys
 import threading
+import uuid
 import time
 import urllib.request
+from datetime import datetime, timezone
+from core.online_http import open_online_request
 import urllib.error
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -13,6 +16,7 @@ from tkinter import ttk, messagebox
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.agent import MonitoringAgent
+from core.capture_outbox import CaptureOutbox
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s]: %(message)s")
 logger = logging.getLogger("StudentDesktopApp")
@@ -34,6 +38,10 @@ class StudentDesktopApp(tk.Tk):
         self.agent = None
         self.stop_event = threading.Event()
         self.monitoring_active = False
+        self._submission_payload = None
+        self._submitting = False
+        self._queued_submission = False
+        self.outbox = None
 
         # Apply dark theme styling
         self.style = ttk.Style(self)
@@ -51,9 +59,35 @@ class StudentDesktopApp(tk.Tk):
         # Main Container
         self.container = ttk.Frame(self, style="Card.TFrame")
         self.container.pack(fill="both", expand=True, padx=20, pady=20)
+        self.delivery_label = ttk.Label(self, wraplength=690)
+        self.delivery_label.pack(anchor="w", padx=24, pady=(0, 12))
+        try:
+            self.outbox = CaptureOutbox()
+            self.outbox.start()
+        except Exception:
+            logger.exception("Could not initialize local evidence storage")
+        self._refresh_delivery_status()
 
         # Show Authentication Screen
         self.show_auth_screen()
+
+    def _refresh_delivery_status(self):
+        try:
+            waiting, rejected = self.outbox.counts() if self.outbox else (0, 0)
+            if not self.outbox:
+                label = "Local evidence storage unavailable. Contact the proctor."
+            elif rejected:
+                label = f"{rejected} records need staff attention. {waiting - rejected} awaiting delivery."
+            elif waiting:
+                label = f"{waiting} records saved on this PC and awaiting server confirmation."
+            elif self._queued_submission:
+                label = "The server confirmed delivery of the saved submission and desktop evidence."
+            else:
+                label = "No desktop evidence waiting to sync."
+        except Exception:
+            label = "Cannot check local delivery. Contact the proctor."
+        self.delivery_label.config(text=label)
+        self.after(1500, self._refresh_delivery_status)
 
     def _create_styled_entry(self, parent, textvariable, show=None):
         """Helper to create high-contrast text entry field with dark text on white background."""
@@ -143,28 +177,34 @@ class StudentDesktopApp(tk.Tk):
             }).encode("utf-8")
 
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            with open_online_request(req, timeout=8.0) as resp:
                 self.auth_data = json.loads(resp.read().decode("utf-8"))
 
+            if self.auth_data.get("capture_upload_token") and self.outbox is None:
+                raise RuntimeError("Local evidence storage is unavailable. Contact the proctor.")
+            MonitoringAgent.align_capture_clock(self.auth_data)
+            self.capture_deadline = MonitoringAgent.online_deadline(self.auth_data)
             self.backend_url = backend_url
             self.show_readiness_screen()
 
+        except urllib.error.HTTPError as e:
+            error_body = e.read().decode("utf-8")
+            try:
+                err_json = json.loads(error_body)
+                msg = err_json.get("detail", error_body)
+            except Exception:
+                msg = error_body
+            logger.warning("Backend authentication rejected: %s", msg)
+            messagebox.showerror("Authentication Rejected", f"Verification rejected by server:\n\n{msg}")
+            self.btn_auth.config(state="normal", text="Authenticate & Check Session Readiness")
+        except urllib.error.URLError as e:
+            logger.warning("Backend unreachable: %s", e)
+            messagebox.showerror("Connection Failed", f"Could not connect to backend server at {backend_url}.\n\nPlease ensure the monitoring server is running.")
+            self.btn_auth.config(state="normal", text="Authenticate & Check Session Readiness")
         except Exception as e:
-            logger.warning("Backend authentication error: %s. Using fallback mode.", e)
-            self.auth_data = {
-                "status": "success",
-                "session_id": session_code,
-                "session_name": session_code,
-                "student_id": f"STU-{roll_number.upper()}",
-                "roll_number": roll_number,
-                "student_name": name,
-                "exam_end_time_ist": "12:00 PM IST",
-                "blocked_applications": ["discord.exe", "telegram.exe", "notepad.exe"],
-                "blocked_websites": ["youtube.com", "chat.openai.com", "gemini.google.com"],
-                "enforcement_mode": "ALERT_AND_BLOCK"
-            }
-            self.backend_url = backend_url
-            self.show_readiness_screen()
+            logger.warning("Authentication failure: %s", e)
+            messagebox.showerror("Authentication Error", f"An unexpected error occurred: {e}")
+            self.btn_auth.config(state="normal", text="Authenticate & Check Session Readiness")
 
     def show_readiness_screen(self):
         """Screen 2: System Pre-Check Readiness Screen."""
@@ -180,17 +220,10 @@ class StudentDesktopApp(tk.Tk):
         readiness_frame = ttk.Frame(self.container, style="Card.TFrame")
         readiness_frame.pack(fill="x", padx=20, pady=10)
 
-        checks = [
-            ("Authoritative Server Connection", "READY - IST Synced"),
-            ("Process Monitor & Guardian Service", "READY - Allowed List Loaded"),
-            ("Window Focus Monitor", "READY"),
-            ("File System Activity Watchdog", "READY"),
-            ("Clipboard Buffer Watchdog", "READY"),
-        ]
-
-        for i, (item, stat) in enumerate(checks):
-            ttk.Label(readiness_frame, text=f"• {item}:", font=("Segoe UI", 10, "bold")).grid(row=i, column=0, sticky="w", pady=4)
-            ttk.Label(readiness_frame, text=stat, foreground="#34D399", font=("Segoe UI", 10, "bold")).grid(row=i, column=1, sticky="w", padx=12, pady=4)
+        ttk.Label(readiness_frame, text="Signed in. Capture status appears after launch.",
+                  style="SubHeader.TLabel").pack(anchor="w")
+        ttk.Label(readiness_frame, text="Pair the browser extension before starting if you use the browser.",
+                  style="SubHeader.TLabel").pack(anchor="w")
 
         # Blocked restrictions summary
         blocked_apps = ", ".join(self.auth_data.get("blocked_applications", [])) or "None"
@@ -203,36 +236,33 @@ class StudentDesktopApp(tk.Tk):
         ttk.Label(rest_frame, text=f"🚫 Blocked Applications: {blocked_apps}", font=("Segoe UI", 9), foreground="#CBD5E1").pack(anchor="w")
         ttk.Label(rest_frame, text=f"🌐 Blocked Domains: {blocked_sites}", font=("Segoe UI", 9), foreground="#CBD5E1").pack(anchor="w")
 
+        clipboard_notice = (
+            "This exam records clipboard text excerpts for authorized staff review."
+            if self.auth_data.get("capture_clipboard_text") else
+            "This exam records clipboard changes and text length."
+        )
+        ttk.Label(self.container, text=clipboard_notice, wraplength=540,
+                  style="SubHeader.TLabel").pack(anchor="w", padx=20, pady=6)
+
+        ttk.Button(self.container, text="Copy browser pairing credential",
+                   command=self.copy_browser_credential).pack(anchor="w", padx=20, pady=6)
+
         btn_start = ttk.Button(self.container, text="🚀 Launch Monitored Examination Session", style="Accent.TButton", command=self.start_monitoring)
         btn_start.pack(anchor="e", padx=20, pady=20)
+
+    def copy_browser_credential(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.auth_data["token"])
 
     def start_monitoring(self):
         """Screen 3: Live Active Exam Security Banner & Monitor Control Panel."""
         # Initialize Monitoring Agent
-        config_dir = os.path.join(os.path.dirname(__file__), "config")
-        os.makedirs(config_dir, exist_ok=True)
-        config_path = os.path.join(config_dir, "active_session.json")
-
-        config_data = {
-            "student_id": self.auth_data["student_id"],
-            "roll_number": self.auth_data["roll_number"],
-            "student_name": self.auth_data["student_name"],
-            "session_id": self.auth_data["session_id"],
-            "exam_session_id": self.auth_data["session_id"],
-            "backend_url": self.backend_url,
-            "poll_interval_seconds": 2.0,
-
-            "blocked_applications": self.auth_data.get("blocked_applications", []),
-            "blocked_websites": self.auth_data.get("blocked_websites", []),
-            "enforcement_mode": self.auth_data.get("enforcement_mode", "ALERT_AND_BLOCK"),
-            "raw_log_path": "data/raw/session_events.jsonl",
-            "exam_directory": "data/exam_workspace"
-        }
-
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2)
-
-        self.agent = MonitoringAgent(config_path=config_path)
+        try:
+            if self.clipboard_get() == self.auth_data["token"]:
+                self.clipboard_clear()
+        except tk.TclError:
+            pass
+        self.agent = MonitoringAgent.for_online_exam(self.auth_data, self.backend_url, self.outbox)
         self.agent.start()
         self.monitoring_active = True
 
@@ -254,21 +284,19 @@ class StudentDesktopApp(tk.Tk):
         info_box = ttk.Frame(self.container, style="Card.TFrame")
         info_box.pack(fill="both", expand=True, padx=20, pady=10)
 
+        mode = self.auth_data.get("enforcement_mode", "ALERT_ONLY")
         msg = (
-            "🔒 Security Restrictions Enforced:\n"
-            "  • Process Monitor: Active — Prohibited applications will be terminated automatically.\n"
-            "  • Web Interceptor: Active — Prohibited domain requests will be blocked.\n"
-            "  • Window Focus & Clipboard: Telemetry logged for proctor evaluation.\n\n"
-            "⚠️ Instructions:\n"
-            "  - Complete your exam in your designated IDE or browser.\n"
-            "  - When finished, click 'Finish & Submit Examination' below to submit your telemetry and end the session."
+            f"Exam policy: {mode.replace('_', ' ').title()}\n"
+            f"Watched workspace: {self.agent.exam_directory}\n"
+            "Use the paired browser for web activity.\n"
+            "Click Finish & Submit Examination when you have completed your work."
         )
         ttk.Label(info_box, text=msg, font=("Segoe UI", 9), foreground="#CBD5E1", justify="left").pack(anchor="w", padx=12, pady=12)
 
         bottom_bar = ttk.Frame(self.container, style="Card.TFrame")
         bottom_bar.pack(fill="x", padx=20, pady=10)
 
-        self.status_lbl = ttk.Label(bottom_bar, text="Status: Connected & Streaming Telemetry...", font=("Segoe UI", 10, "italic"), foreground="#A78BFA")
+        self.status_lbl = ttk.Label(bottom_bar, text="Checking capture health...", font=("Segoe UI", 10, "italic"), foreground="#A78BFA")
         self.status_lbl.pack(side="left", anchor="w")
 
         # Student End Exam Button
@@ -280,62 +308,112 @@ class StudentDesktopApp(tk.Tk):
 
     def submit_exam(self):
         """Student manual exam submission."""
-        confirm = messagebox.askyesno(
-            "Confirm Exam Submission",
-            "Are you sure you want to finish and submit your examination?\n\n"
-            "This will conclude monitoring and submit your telemetry to the faculty proctor."
-        )
-        if confirm:
-            logger.info("Student requested exam submission.")
-            try:
-                url = f"{self.backend_url}/events"
-                payload = json.dumps({
-                    "event_id": f"EVT-SUBMIT-{int(time.time())}",
-                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-                    "student_id": self.auth_data["student_id"],
-                    "session_id": self.auth_data["session_id"],
-                    "event_type": "STUDENT_SUBMITTED",
-                    "source": "student_client_gui",
-                    "data": {"roll_number": self.auth_data["roll_number"], "name": self.auth_data["student_name"]}
-                }).encode("utf-8")
-                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=4.0) as resp:
-                    pass
-            except Exception as e:
-                logger.warning("Could not dispatch submit event to server: %s", e)
+        if self._submitting or not self.monitoring_active:
+            return
+        if not messagebox.askyesno("Confirm Exam Submission", "Finish and submit this examination?"):
+            return
+        self._submitting = True
+        self.status_lbl.config(text="Saving submission…")
+        threading.Thread(target=self._submit_in_background, daemon=True).start()
 
-            self.stop_event.set()
-            self.on_session_ended()
+    def _submit_in_background(self):
+        try:
+            submitted = datetime.now(timezone.utc)
+            ready_sensors = self.agent.capture_health()["ready_sensors"]
+            if not self.agent.pause_and_drain():
+                raise RuntimeError("Capture queue did not drain")
+            if self.agent.capture_event:
+                self.agent.capture_event({
+                    "event_id": f"EVT-SUBMIT-{uuid.uuid4().hex}",
+                    "timestamp": submitted.isoformat(), "session_id": self.auth_data["session_id"],
+                    "student_id": self.auth_data["student_id"], "event_type": "STUDENT_SUBMITTED",
+                    "source": "student_client_gui", "data": {},
+                })
+                self._queued_submission = True
+                self.stop_event.set()
+                self.after(0, self.on_session_ended)
+                return
+            self._send_heartbeat(ready_sensors)
+            if self._submission_payload is None:
+                self._submission_payload = json.dumps({
+                    "event_id": f"EVT-SUBMIT-{uuid.uuid4().hex}",
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{self.backend_url}/events/submit", data=self._submission_payload,
+                headers={"Content-Type": "application/json", "Authorization": f'Bearer {self.auth_data["token"]}'},
+                method="POST",
+            )
+            with open_online_request(req, timeout=4.0):
+                pass
+        except Exception as exc:
+            logger.warning("Submission not acknowledged: %s", exc)
+            if not self.stop_event.is_set():
+                self.agent.resume_capture()
+            self.after(0, self._submission_failed)
+            return
+        self.stop_event.set()
+        self.after(0, self.on_session_ended)
+
+    def _submission_failed(self):
+        self._submitting = False
+        if self.monitoring_active:
+            messagebox.showerror("Submission not confirmed", "Capture resumed. Try again or contact the proctor.")
+
+    def _send_heartbeat(self, ready_sensors=None):
+        health = self.agent.capture_health()
+        if self.agent.capture_event:
+            total, rejected = self.outbox.counts(self.auth_data["session_id"])
+            health.update(pending_events=total - rejected, rejected_events=rejected)
+        if ready_sensors is not None:
+            health["ready_sensors"] = ready_sensors
+        payload = json.dumps({
+            "exam_session_id": self.auth_data["session_id"],
+            "student_id": self.auth_data["student_id"],
+            "monitoring_session_id": self.auth_data["monitoring_session_id"],
+            **health,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.backend_url}/events/heartbeat", data=payload,
+            headers={"Content-Type": "application/json", "Authorization": f'Bearer {self.auth_data["token"]}'},
+            method="POST",
+        )
+        with open_online_request(req, timeout=4.0) as response:
+            return json.load(response)
+
+    def _show_capture_status(self, message):
+        if self.monitoring_active and not self._submitting:
+            self.status_lbl.config(text=message)
 
     def _heartbeat_loop(self):
-        """Periodic heartbeat thread (runs every 3.0s)."""
         while not self.stop_event.is_set():
-            time.sleep(3.0)
-            if self.stop_event.is_set():
-                break
-
+            if time.monotonic() >= self.capture_deadline and not self._submitting:
+                self.stop_event.set()
+                self.after(0, self.on_session_ended)
+                return
+            if self._submitting:
+                self.stop_event.wait(1)
+                continue
             try:
-                url = f"{self.backend_url}/events/heartbeat"
-                payload = json.dumps({
-                    "exam_session_id": self.auth_data["session_id"],
-                    "student_id": self.auth_data["student_id"],
-                    "status": "MONITORING"
-                }).encode("utf-8")
-
-                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=4.0) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-
-                if data.get("session_status") == "ENDED":
-                    logger.info("Session ended signal received from backend.")
+                data = self._send_heartbeat()
+                if data.get("session_status") in ("ENDED", "CANCELLED") or data.get("message") == "SUBMITTED":
                     self.stop_event.set()
                     self.after(0, self.on_session_ended)
-
+                    return
+                status = ("Desktop and browser capture online" if data.get("message") == "MONITORING"
+                          else "Capture incomplete. Check the browser and desktop sensors.")
+                self.after(0, self._show_capture_status, status)
             except Exception as err:
                 logger.debug("Heartbeat error: %s", err)
+                status = ("Server unreachable. Desktop capture continues locally."
+                          if self.agent.capture_event else "Server unreachable. Capture delivery may be incomplete.")
+                self.after(0, self._show_capture_status, status)
+            self.stop_event.wait(MonitoringAgent.heartbeat_delay(self.capture_deadline))
 
     def on_session_ended(self):
         """Triggered when authoritative backend closes session or student submits."""
+        if not self.monitoring_active:
+            return
         if self.agent:
             self.agent.stop()
         self.monitoring_active = False
@@ -344,7 +422,9 @@ class StudentDesktopApp(tk.Tk):
             child.destroy()
 
         ttk.Label(self.container, text="🏁 Examination Session Concluded", style="Header.TLabel", foreground="#34D399").pack(anchor="w", padx=20, pady=(20, 4))
-        ttk.Label(self.container, text="The examination period has ended. Background monitoring has been terminated.", style="SubHeader.TLabel").pack(anchor="w", padx=20, pady=(0, 20))
+        message = ("Submission saved on this PC. Stop browser monitoring and keep the client open while delivery finishes."
+                   if self._queued_submission else "Monitoring has ended. Keep the client open to deliver any saved records.")
+        ttk.Label(self.container, text=message, style="SubHeader.TLabel").pack(anchor="w", padx=20, pady=(0, 20))
 
         btn_exit = ttk.Button(self.container, text="Close Desktop Client", style="Accent.TButton", command=self.destroy)
         btn_exit.pack(anchor="center", pady=40)
@@ -364,5 +444,8 @@ class StudentDesktopApp(tk.Tk):
 
 
 if __name__ == "__main__":
-    app = StudentDesktopApp()
-    app.mainloop()
+    if sys.argv[1:] == ["--sync-only"]:
+        CaptureOutbox().run()
+    else:
+        app = StudentDesktopApp()
+        app.mainloop()

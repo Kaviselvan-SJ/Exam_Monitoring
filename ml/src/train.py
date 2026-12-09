@@ -1,19 +1,53 @@
 import argparse
+from hashlib import sha256
+from pathlib import Path
 import json
 import os
 import sys
 import joblib
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedGroupKFold, train_test_split
+from sklearn.preprocessing import StandardScaler, LabelEncoder
 from sklearn.ensemble import RandomForestClassifier
 from xgboost import XGBClassifier
 
 # Add ml/src to sys.path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from preprocessing import preprocess_pipeline
+from preprocessing import load_dataset, prepare_features_and_target
 from evaluate import evaluate_classifier_model, print_evaluation_summary
 from anomaly import IsolationForestAnomalyDetector
+
+
+def training_splits(data: pd.DataFrame):
+    data = data.reset_index(drop=True)
+    features, labels, names = prepare_features_and_target(data)
+    if "student_id" in data and (data["student_id"].isna().any() or data["student_id"].astype(str).str.strip().eq("").any()):
+        raise ValueError("Every training row must have a student group when student_id is supplied")
+
+    def split(indices, folds):
+        y = labels.iloc[indices]
+        if "student_id" in data:
+            groups = data.iloc[indices]["student_id"]
+            splitter = StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=42)
+            expected = set(labels)
+            for train, held_out in splitter.split(features.iloc[indices], y, groups):
+                if set(y.iloc[train]) == expected and set(y.iloc[held_out]) == expected:
+                    return indices[train], indices[held_out]
+            raise ValueError("Insufficient independent student groups to cover every class")
+        return train_test_split(indices, test_size=1 / folds, random_state=42, stratify=y)
+
+    candidates, test = split(features.index.to_numpy(), 5)
+    train, validation = split(candidates, 4)
+    encoder = LabelEncoder().fit(labels.iloc[train])
+    scaler = StandardScaler().fit(features.iloc[train])
+    return (
+        tuple(pd.DataFrame(scaler.transform(features.iloc[indices]), columns=names, index=indices)
+              for indices in (train, validation, test)),
+        tuple(encoder.transform(labels.iloc[indices]) for indices in (train, validation, test)),
+        scaler, encoder, names,
+    )
 
 
 def train_and_select_best_model(
@@ -23,17 +57,12 @@ def train_and_select_best_model(
 ) -> None:
     """Train supervised classifiers and Isolation Forest anomaly detector, evaluate, select best, and serialize artifacts."""
     print(f"Loading and preprocessing feature dataset from: {data_path}...")
-    (
-        X_train,
-        X_test,
-        y_train,
-        y_test,
-        scaler,
-        label_encoder,
-        feature_names,
-    ) = preprocess_pipeline(data_path, target_col="label", test_size=0.2, random_state=42)
+    dataset = load_dataset(data_path).reset_index(drop=True)
+    (X_train, X_validation, X_test), (y_train, y_validation, y_test), scaler, label_encoder, feature_names = (
+        training_splits(dataset)
+    )
 
-    print(f"Train samples: {len(X_train)} | Test samples: {len(X_test)} | Features: {len(feature_names)}")
+    print(f"Train: {len(X_train)} | Validation: {len(X_validation)} | Held-out test: {len(X_test)}")
 
     # Initialize supervised models
     models = {
@@ -50,7 +79,7 @@ def train_and_select_best_model(
     for model_name, model in models.items():
         print(f"Fitting {model_name}...")
         model.fit(X_train, y_train)
-        metrics = evaluate_classifier_model(model, X_test, y_test, label_encoder)
+        metrics = evaluate_classifier_model(model, X_validation, y_validation, label_encoder)
         print_evaluation_summary(model_name, metrics)
 
         all_metrics[model_name] = metrics
@@ -63,6 +92,8 @@ def train_and_select_best_model(
         key=lambda name: (all_metrics[name]["precision_macro"], all_metrics[name]["f1_macro"]),
     )
     best_model = trained_models[best_name]
+    test_metrics = evaluate_classifier_model(best_model, X_test, y_test, label_encoder)
+    print_evaluation_summary(f"{best_name} held-out test", test_metrics)
     print(f"\n*** BEST MODEL SELECTED: {best_name.upper()} (Precision Macro: {all_metrics[best_name]['precision_macro']:.4f}, F1 Macro: {all_metrics[best_name]['f1_macro']:.4f}) ***")
 
 
@@ -88,7 +119,12 @@ def train_and_select_best_model(
     # Save metrics report JSON
     summary_report = {
         "best_model_selected": best_name,
-        "models": all_metrics,
+        "validation_models": all_metrics,
+        "held_out_test": test_metrics,
+        "split_sizes": {"train": len(X_train), "validation": len(X_validation), "test": len(X_test)},
+        "dataset_sha256": sha256(Path(data_path).read_bytes()).hexdigest(),
+        "split_strategy": "student_grouped" if "student_id" in dataset else "stratified_rows",
+        "probabilities_calibrated": False,
     }
     with open(os.path.join(output_report_dir, "metrics.json"), "w", encoding="utf-8") as f:
         json.dump(summary_report, f, indent=2)

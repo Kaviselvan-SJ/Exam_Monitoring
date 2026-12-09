@@ -1,150 +1,87 @@
-import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ShieldAlert, Cpu, BarChart2, CheckCircle2, AlertTriangle, Sparkles, RefreshCw } from 'lucide-react';
-import { StudentExamSession } from '../types';
+import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { fetchStudentAnalysis, fetchStudentSessionDetails } from '../api/client';
+import { StudentAnalysisResult, StudentExamSession } from '../types';
 
-export const StudentAnalysis: React.FC = () => {
+export const StudentAnalysis = () => {
   const { sessionId, studentId } = useParams<{ sessionId: string; studentId: string }>();
-  const navigate = useNavigate();
-
+  const [analysis, setAnalysis] = useState<StudentAnalysisResult | null>(null);
   const [student, setStudent] = useState<StudentExamSession | null>(null);
-  const [analysis, setAnalysis] = useState<any>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-
-  const loadData = async () => {
-    if (!sessionId || !studentId) return;
-    setLoading(true);
-    const sDetails = await fetchStudentSessionDetails(sessionId, studentId);
-    setStudent(sDetails);
-    const res = await fetchStudentAnalysis(sessionId, studentId);
-    setAnalysis(res);
-    setLoading(false);
-  };
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const path = `/sessions/${sessionId}/students/${studentId}`;
 
   useEffect(() => {
-    loadData();
-  }, [sessionId, studentId]);
+    if (!sessionId || !studentId) return;
+    let current = true;
+    setLoading(true);
+    Promise.all([fetchStudentAnalysis(sessionId, studentId), fetchStudentSessionDetails(sessionId, studentId)])
+      .then(([result, participation]) => {
+        if (!current) return;
+        setAnalysis(result);
+        setStudent(participation);
+        setLoading(false);
+      });
+    return () => { current = false; };
+  }, [sessionId, studentId, revision]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {/* Top Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-          <button className="btn-secondary" onClick={() => navigate(`/sessions/${sessionId}`)} style={{ padding: '8px 12px' }}>
-            <ArrowLeft size={16} /> Back to Session Candidates
-          </button>
-          <div>
-            <h1 style={{ fontSize: '1.5rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-              Behavioral Risk Analysis
-            </h1>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-              Candidate: <strong style={{ color: '#FFF' }}>{student?.name || studentId}</strong> (Roll: {student?.roll_number})
-            </p>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <button
-            className="btn-secondary"
-            onClick={loadData}
-            disabled={loading}
-            style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '9px 14px' }}
-          >
-            <RefreshCw size={16} className={loading ? 'spin' : ''} /> {loading ? 'Refreshing...' : 'Refresh Data'}
-          </button>
-          <button
-            className="btn-primary"
-            onClick={() => navigate(`/sessions/${sessionId}/students/${studentId}/llm-review`)}
-            style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'linear-gradient(135deg, #8B5CF6, #6366F1)' }}
-          >
-            <Sparkles size={16} /> Request AI-Assisted Review
-          </button>
-        </div>
-
-      </div>
-
-      {loading ? (
-        <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>Extracting features and evaluating risk models...</div>
-      ) : !analysis ? (
-        <div className="glass-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-          No telemetry events recorded for feature extraction yet.
-        </div>
+    <section style={{ display: 'grid', gap: 20 }}>
+      <header>
+        <Link to={`/sessions/${sessionId}`}>Back to exam roster</Link>
+        <h1>Student evidence analysis</h1>
+        <p>{student?.name || studentId}{student?.roll_number && ` · ${student.roll_number}`}</p>
+      </header>
+      <nav aria-label="Student evidence" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+        <Link className="btn-secondary" to={`${path}/timeline`}>Observed activity</Link>
+        <Link className="btn-secondary" to={`${path}/llm-review`}>Assessment and staff decisions</Link>
+        <button className="btn-secondary" disabled={loading} onClick={() => setRevision(v => v + 1)}>Refresh</button>
+      </nav>
+      {loading ? <p role="status">Analyzing captured events...</p> : !analysis ? (
+        <p role="alert">Analysis could not be loaded. Refresh to try again.</p>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          {/* Summary Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '20px' }}>
-            <div className="glass-card" style={{ padding: '24px', borderLeft: `4px solid ${analysis.risk_score >= 0.7 ? '#EF4444' : analysis.risk_score >= 0.4 ? '#F59E0B' : '#10B981'}` }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Calculated Risk Score</span>
-              <div style={{ fontSize: '2rem', fontWeight: 900, color: '#FFF', marginTop: '4px' }}>
-                {(analysis.risk_score * 100).toFixed(0)}%
-              </div>
-              <span style={{ fontSize: '0.8rem', fontWeight: 800, color: analysis.risk_score >= 0.7 ? '#F87171' : analysis.risk_score >= 0.4 ? '#FBBF24' : '#34D399' }}>
-                Risk Level: {analysis.risk_level}
-              </span>
-            </div>
-
-            <div className="glass-card" style={{ padding: '24px', borderLeft: '4px solid #8B5CF6' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>ML Predicted Label</span>
-              <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#FFF', marginTop: '8px' }}>
-                {analysis.ml_predicted_label || 'NORMAL'}
-              </div>
-              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Inference engine score: {analysis.ml_anomaly_score ? analysis.ml_anomaly_score.toFixed(3) : 'N/A'}</span>
-            </div>
-
-            <div className="glass-card" style={{ padding: '24px', borderLeft: '4px solid #3B82F6' }}>
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>Events Analyzed</span>
-              <div style={{ fontSize: '2rem', fontWeight: 900, color: '#FFF', marginTop: '4px' }}>
-                {analysis.total_events || student?.events_count || 0}
-              </div>
-              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Raw telemetry log records</span>
-            </div>
-          </div>
-
-          {/* Triggered Indicators */}
-          <div className="glass-card" style={{ padding: '24px' }}>
-            <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <ShieldAlert size={20} color="#FBBF24" /> Triggered Behavioral Risk Indicators ({analysis.indicators?.length || 0})
-            </h3>
-            {(!analysis.indicators || analysis.indicators.length === 0) ? (
-              <p style={{ fontSize: '0.85rem', color: '#34D399', fontWeight: 600 }}>
-                No behavioral anomaly indicators triggered during this examination session.
-              </p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {analysis.indicators.map((ind: any, i: number) => (
-                  <div key={i} style={{ padding: '14px 18px', background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <span style={{ fontWeight: 800, color: '#FFF', fontSize: '0.9rem' }}>{ind.type}</span>
-                      <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '4px' }}>{ind.description}</p>
-                    </div>
-                    <span style={{ padding: '4px 10px', borderRadius: '12px', background: ind.severity === 'HIGH' ? 'rgba(239,68,68,0.2)' : 'rgba(245,158,11,0.2)', color: ind.severity === 'HIGH' ? '#F87171' : '#FBBF24', fontSize: '0.75rem', fontWeight: 800 }}>
-                      {ind.severity} SEVERITY
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Feature Vector Details */}
-          {analysis.features && (
-            <div className="glass-card" style={{ padding: '24px' }}>
-              <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: 'var(--text-primary)', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <BarChart2 size={20} color="#6366F1" /> Extracted Feature Vector
-              </h3>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
-                {Object.entries(analysis.features).map(([key, val]) => (
-                  <div key={key} style={{ padding: '12px 16px', background: 'rgba(255,255,255,0.02)', borderRadius: '8px', border: '1px solid rgba(255,255,255,0.06)' }}>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>{key}</div>
-                    <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#FFF', marginTop: '4px' }}>{String(val)}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <>
+          <section>
+            <h2>Evidence coverage</h2>
+            <p>{analysis.coverage.analyzed} behavioral events analyzed of {analysis.coverage.received} received.</p>
+            <p>Monitoring state: {analysis.monitoring_status.replace(/_/g, ' ').toLowerCase()}</p>
+            {analysis.analysis_status !== 'READY' && <p role="status">{analysis.explanation}</p>}
+          </section>
+          {analysis.analysis_status === 'READY' && <>
+            <section>
+              <h2>Rule findings</h2>
+              {analysis.indicators.length ? (
+                <ul style={{ display: 'grid', gap: 14, paddingLeft: 20 }}>
+                  {analysis.indicators.map(finding => (
+                    <li key={finding.type}>
+                      <strong>{finding.type.replace(/_/g, ' ')} / {finding.severity}</strong>
+                      <p>{finding.description}</p>
+                      <Link to={{ pathname: `${path}/timeline`, search: new URLSearchParams(
+                        finding.evidence_event_ids.slice(0, 40).map(id => ['event', id]),
+                      ).toString() }}>View {Math.min(finding.evidence_event_ids.length, 40)} supporting events</Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p>No rules triggered in the analyzed events.</p>}
+            </section>
+            <section>
+              <h2>Model prediction</h2>
+              {analysis.ml_status === 'AVAILABLE' ? <>
+                <p>Predicted pattern: <strong>{analysis.ml_predicted_label}</strong></p>
+                <p>Composite risk score: {analysis.risk_score?.toFixed(2)} / {analysis.risk_level}</p>
+                <p>Anomaly score: {analysis.ml_anomaly_score?.toFixed(3)}</p>
+                <h3>Uncalibrated class probabilities</h3>
+                <ul style={{ paddingLeft: 20 }}>
+                  {Object.entries(analysis.ml_probabilities ?? {}).map(([label, value]) => (
+                    <li key={label}>{label}: {(value * 100).toFixed(1)}%</li>
+                  ))}
+                </ul>
+                <p title={analysis.model_version ?? undefined}>Model artifact {analysis.model_version?.slice(0, 12)}</p>
+              </> : <p>Model prediction unavailable. The rule findings can still be reviewed.</p>}
+            </section>
+          </>}
+        </>
       )}
-    </div>
+    </section>
   );
 };

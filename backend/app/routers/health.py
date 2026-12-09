@@ -14,3 +14,20 @@ async def health_check():
         version=settings.VERSION,
         timestamp=datetime.now(timezone.utc).isoformat(),
     )
+
+
+@router.get("/ready")
+def readiness():
+    from alembic.migration import MigrationContext
+    from fastapi import HTTPException
+    from sqlalchemy.exc import SQLAlchemyError
+    from db.session import engine
+
+    try:
+        with engine.connect() as connection:
+            ready = MigrationContext.configure(connection).get_current_heads() == ("006_clipboard_evidence",)
+    except SQLAlchemyError:
+        ready = False
+    if not ready:
+        raise HTTPException(status_code=503, detail="Database or schema unavailable")
+    return {"status": "ready"}

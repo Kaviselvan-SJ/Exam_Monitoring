@@ -1,7 +1,7 @@
 export type SeverityLevel = 'LOW' | 'MEDIUM' | 'HIGH';
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'REVIEW';
 export type ExamSessionStatus = 'UPCOMING' | 'ACTIVE' | 'ENDED' | 'CANCELLED';
-export type StudentMonitoringStatus = 'NOT_JOINED' | 'LOGGED_IN' | 'MONITORING' | 'DISCONNECTED' | 'SESSION_ENDED';
+export type StudentMonitoringStatus = 'NOT_JOINED' | 'LOGGED_IN' | 'MONITORING' | 'DEGRADED' | 'SUBMITTED' | 'DISCONNECTED' | 'SESSION_ENDED';
 export type ReviewStatus = 'UNREVIEWED' | 'UNDER_REVIEW' | 'REVIEWED' | 'CLEARED' | 'FLAGGED_FOR_FURTHER_REVIEW';
 
 export interface Indicator {
@@ -10,7 +10,22 @@ export interface Indicator {
   description: string;
 }
 
+export interface Lab {
+  lab_id: string;
+  name: string;
+  staff_ids: string[];
+}
+
+export interface LabDirectory {
+  institution_id: string;
+  institution_name: string;
+  labs: Lab[];
+}
+
 export interface ExamSession {
+  institution_id: string;
+  lab_id?: string | null;
+  lab_name?: string | null;
   session_id: string;
   session_code: string;
   session_name: string;
@@ -40,16 +55,25 @@ export interface ExamSession {
   notify_on_blocked_app?: boolean;
   notify_on_blocked_website?: boolean;
   notify_on_exam_ended?: boolean;
+  capture_clipboard_text?: boolean;
   exam_question?: string;
 }
 
 export interface StudentExamSession {
+  session_name?: string;
+  student_name?: string;
   student_id: string;
   roll_number: string;
   name: string;
   monitoring_session_id: string;
   login_time?: string;
   monitoring_status: StudentMonitoringStatus;
+  browser_last_seen?: string;
+  capture_health?: {
+    desktop?: { ready_sensors: string[]; lost_events: number };
+    browser_lost_events?: number;
+    delivery?: Partial<Record<'desktop' | 'browser', { pending: number; rejected: number }>>;
+  };
   last_heartbeat?: string;
   events_count: number;
   risk_score: number;
@@ -60,6 +84,7 @@ export interface StudentExamSession {
 }
 
 export interface CreateExamSessionPayload {
+  lab_id?: string;
   session_name: string;
   session_code: string;
   exam_type: string;
@@ -75,6 +100,7 @@ export interface CreateExamSessionPayload {
   notify_on_blocked_app?: boolean;
   notify_on_blocked_website?: boolean;
   notify_on_exam_ended?: boolean;
+  capture_clipboard_text?: boolean;
   exam_question?: string;
 }
 
@@ -103,19 +129,52 @@ export interface TelemetryEvent {
   created_at?: string;
 }
 
+export interface StudentAnalysisResult {
+  analysis_status: 'READY' | 'NO_EVIDENCE' | 'UNAVAILABLE';
+  ml_status: 'AVAILABLE' | 'UNAVAILABLE' | 'NOT_RUN';
+  risk_score: number | null;
+  risk_level: string | null;
+  ml_predicted_label: string | null;
+  ml_probabilities: Record<string, number> | null;
+  ml_anomaly_score: number | null;
+  model_version: string | null;
+  monitoring_status: StudentMonitoringStatus;
+  coverage: { received: number; analyzed: number };
+  indicators: { type: string; severity: string; description: string; evidence_event_ids: string[] }[];
+  explanation: string;
+}
+
+export interface ReviewProvenance {
+  requester_id: string;
+  provider: string;
+  model: string;
+  snapshot_at: string;
+  selected_events: number;
+  total_events: number;
+  prediction_model_version: string | null;
+}
+
+export interface ReviewHistory {
+  reviews: { review_id: string; created_at: string; provenance: ReviewProvenance | null }[];
+  staff_decisions: { decision_id: string; created_at: string; author_id: string;
+    previous_status?: string; review_status: string; notes?: string; assessment_id?: string }[];
+}
+
 export interface LLMReviewResult {
+  review_id?: string;
+  provenance?: ReviewProvenance | null;
   session_id: string;
   student_id?: string;
   exam_question?: string;
   assessment: string;
   observations?: string[];
-  relevant_events?: Array<{ timestamp: string; event: string; detail?: string }>;
+  relevant_events?: Array<{ timestamp: string; event: string; event_id?: string; significance?: string; detail?: string }>;
   potential_concerns?: string[];
-  alternative_explanations: string;
-  limitations?: string;
+  alternative_explanations: string[] | string;
+  limitations?: string[] | string;
   uncertainty?: string;
   recommended_action: string;
-  confidence: number;
+  confidence: number | null;
   evidence_summary?: Record<string, any>;
   evidence: Record<string, any>;
 }
@@ -126,7 +185,7 @@ export interface StaffUser {
   name: string;
   email: string;
   role: string;
-  department?: string;
+  department?: string | null;
   is_active: boolean;
   is_online: boolean;
   last_login?: string;
@@ -144,10 +203,10 @@ export interface AdminDashboardData {
   total_students: number;
   staff_members: StaffUser[];
   recent_activity: Array<{
-    id: string;
-    timestamp: string;
+    log_id: string;
+    timestamp: string | null;
     action: string;
-    actor: string;
-    details: string;
+    actor_name: string;
+    details: Record<string, unknown> | string;
   }>;
 }

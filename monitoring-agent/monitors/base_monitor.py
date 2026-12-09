@@ -28,6 +28,7 @@ class BaseMonitor(ABC):
         self.source_name = source_name
         self.event_dispatcher = event_dispatcher
         self._stop_event = threading.Event()
+        self._ready = False
         self._thread: Optional[threading.Thread] = None
 
     def emit_event(self, event_type: EventType, data: Dict[str, Any]) -> None:
@@ -57,7 +58,9 @@ class BaseMonitor(ABC):
         while not self._stop_event.is_set():
             try:
                 self.poll_once()
+                self._ready = True
             except Exception as e:
+                self._ready = False
                 logger.error("Error in monitor %s: %s", self.source_name, e, exc_info=True)
             self._stop_event.wait(self.poll_interval)
         
@@ -77,6 +80,7 @@ class BaseMonitor(ABC):
 
     def start(self) -> None:
         """Start the background monitor thread."""
+        self._ready = False
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._run_loop, name=f"MonitorThread-{self.source_name}", daemon=True
@@ -88,6 +92,9 @@ class BaseMonitor(ABC):
         self._stop_event.set()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
+
+    def is_ready(self) -> bool:
+        return self._ready and self.is_alive() and not self._stop_event.is_set()
 
     def is_alive(self) -> bool:
         """Check if monitor thread is running."""

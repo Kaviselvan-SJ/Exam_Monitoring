@@ -1,5 +1,4 @@
 import logging
-import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -10,7 +9,7 @@ from models.db_models import StaffUser, Student
 from schemas.auth import StaffLoginRequest, StudentAuthRequest, AuthTokenResponse, StaffPresenceHeartbeatRequest
 from schemas.exam_session import StudentJoinRequest
 from services.exam_session_service import ExamSessionService
-from utils.security import create_access_token, verify_password, hash_password, get_current_user
+from utils.security import create_access_token, verify_password, get_current_user, staff_session_marker
 
 logger = logging.getLogger(__name__)
 
@@ -33,43 +32,6 @@ def staff_login(req: StaffLoginRequest, db: Session = Depends(get_db)):
 
     now_utc = datetime.now(timezone.utc)
 
-    # Auto-seed standard dev onboarding accounts if missing
-    if not staff and login_id in (
-        "faculty@institution.edu",
-        "faculty@university.edu",
-        "alanturing",
-        "admin@institution.edu",
-        "admin",
-        "proctor@university.edu",
-        "proctor",
-    ):
-        is_admin = login_id in ("admin@institution.edu", "admin")
-        is_proctor = "proctor" in login_id
-        target_id = "ADMIN-001" if is_admin else ("PROCTOR-001" if is_proctor else "FACULTY-001")
-        existing_id = db.query(StaffUser).filter(StaffUser.staff_id == target_id).first()
-        if existing_id:
-            target_id = f"STAFF-{uuid.uuid4().hex[:6].upper()}"
-
-        default_email = "admin@institution.edu" if is_admin else ("proctor@university.edu" if is_proctor else "faculty@institution.edu")
-        default_user = "admin" if is_admin else ("proctor" if is_proctor else "alanturing")
-        default_name = "Chief Administrator" if is_admin else ("Exam Proctor" if is_proctor else "Dr. Alan Turing")
-
-        staff = StaffUser(
-            staff_id=target_id,
-            username=default_user,
-            name=default_name,
-            email=default_email,
-            hashed_password=hash_password(req.password),
-            role="ADMIN" if is_admin else "STAFF",
-            is_active=True,
-            last_login=now_utc,
-            last_seen=now_utc,
-            is_online=True,
-        )
-        db.add(staff)
-        db.commit()
-        db.refresh(staff)
-
     if not staff:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -82,15 +44,15 @@ def staff_login(req: StaffLoginRequest, db: Session = Depends(get_db)):
             detail="Staff account has been deactivated. Please contact an administrator.",
         )
 
-    if staff.hashed_password == "dummy_hash":
-        staff.hashed_password = hash_password(req.password)
-        db.commit()
-        db.refresh(staff)
-    elif not verify_password(req.password, staff.hashed_password):
+    if not verify_password(req.password, staff.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid staff credentials provided.",
         )
+
+    if req.portal is not None and staff.role != req.portal:
+        detail = "Use the administrator sign-in at /admin." if staff.role == "ADMIN" else "Use the staff sign-in at /login."
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     # Update presence and login timestamps
     staff.last_login = now_utc
@@ -100,11 +62,13 @@ def staff_login(req: StaffLoginRequest, db: Session = Depends(get_db)):
     db.refresh(staff)
 
     token = create_access_token(data={
-        "sub": staff.email,
+        "sub": staff.staff_id,
+        "kind": "staff",
+        "login": staff_session_marker(staff),
         "username": staff.username,
         "role": staff.role,
         "user_id": staff.staff_id,
-    })
+    }, expires_in_seconds=8 * 3600)
 
     return AuthTokenResponse(
         token=token,
@@ -151,6 +115,7 @@ def staff_logout(
     if staff:
         now_utc = datetime.now(timezone.utc)
         staff.is_online = False
+        staff.last_login = None
         staff.last_seen = now_utc
         staff.current_session_name = None
         db.commit()
@@ -171,3 +136,8 @@ def student_login(req: StudentJoinRequest, db: Session = Depends(get_db)):
         return res
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.get("/staff/me")
+def staff_me(current_user: dict = Depends(get_current_user)):
+    return {key: current_user[key] for key in ("role", "user_id", "institution_id", "name", "email")}

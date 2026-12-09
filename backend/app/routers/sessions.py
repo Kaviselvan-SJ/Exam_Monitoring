@@ -7,9 +7,9 @@ from schemas.session import SessionStartRequest, SessionEndRequest, SessionRespo
 from services.session_service import SessionService, default_session_service
 from services.analysis_service import SessionAnalysisService, default_analysis_service
 from services.llm_service import LLMDecisionSupportService, LLMReviewRequest, LLMReviewResponse, default_llm_service
-from utils.security import verify_api_key
+from utils.security import require_legacy_admin
 
-router = APIRouter(prefix="/sessions", tags=["Sessions"])
+router = APIRouter(dependencies=[Depends(require_legacy_admin)], prefix="/sessions", tags=["Sessions"])
 
 
 class HeartbeatRequest(BaseModel):
@@ -30,7 +30,6 @@ class ReviewStatusRequest(BaseModel):
 )
 async def start_session(
     req: SessionStartRequest,
-    api_key: str = Depends(verify_api_key),
     service: SessionService = Depends(lambda: default_session_service),
 ):
     """Start a new monitoring session for a student and examination."""
@@ -45,7 +44,6 @@ async def start_session(
 )
 async def end_session(
     req: SessionEndRequest,
-    api_key: str = Depends(verify_api_key),
     service: SessionService = Depends(lambda: default_session_service),
 ):
     """End an active monitoring session and record completion timestamp."""
@@ -81,16 +79,7 @@ async def list_sessions(
     analysis_svc: SessionAnalysisService = Depends(lambda: default_analysis_service),
 ):
     """Retrieve all student sessions with risk metrics for the proctor dashboard."""
-    # In file storage mode, retrieve sessions directory
-    raw_sessions = service.storage.list_sessions() if hasattr(service.storage, "list_sessions") else []
-    
-    if not raw_sessions:
-        # Fallback to single active session or mock list if storage list unavailable
-        try:
-            active_s = service.get_session("SES-892A-4F")
-            raw_sessions = [active_s]
-        except Exception:
-            pass
+    raw_sessions = service.storage.list_sessions()
 
     results = []
     for s in raw_sessions:
@@ -102,9 +91,9 @@ async def list_sessions(
         events = service.get_session_events(sid)
         analysis = analysis_svc.analyze_session_events(sid, st_id, events)
 
-        session_dict["risk_score"] = analysis.get("risk_score", 0.15)
-        session_dict["risk_level"] = analysis.get("risk_level", "LOW")
-        session_dict["ml_predicted_label"] = analysis.get("ml_predicted_label", "NORMAL")
+        session_dict["risk_score"] = analysis.get("risk_score")
+        session_dict["risk_level"] = analysis.get("risk_level")
+        session_dict["ml_predicted_label"] = analysis.get("ml_predicted_label")
         session_dict["indicators"] = analysis.get("indicators", [])
         session_dict["review_status"] = session_dict.get("metadata", {}).get("review_status", "Pending")
         results.append(session_dict)
@@ -120,7 +109,6 @@ async def list_sessions(
 )
 async def get_session(
     session_id: str,
-    api_key: str = Depends(verify_api_key),
     service: SessionService = Depends(lambda: default_session_service),
 ):
     """Retrieve details for a specific examination session."""
@@ -181,10 +169,10 @@ async def invoke_llm_review(
 
     req = LLMReviewRequest(
         session_id=session_id,
-        student_id=session.student_id,
-        risk_score=analysis.get("risk_score", 0.0),
-        risk_level=analysis.get("risk_level", "LOW"),
-        ml_predicted_label=analysis.get("ml_predicted_label", "NORMAL"),
+        student_id=session.student_id, session_code=session_id, session_name=session.exam_id,
+        roll_number=session.student_id, student_name=session.student_id,
+        risk_score=analysis.get("risk_score"), risk_level=analysis.get("risk_level"),
+        ml_predicted_label=analysis.get("ml_predicted_label"),
         indicators=analysis.get("indicators", []),
         features=analysis.get("features", {}),
         timeline_summary=events[:10],

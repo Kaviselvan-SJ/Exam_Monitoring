@@ -4,18 +4,18 @@ import threading
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 from config import settings
-from models.domain import ExamSession, SessionStatus
+from schemas.session import SessionResponse
 
 
 class BaseStorageService(ABC):
     """Abstract interface for session and event persistence."""
 
     @abstractmethod
-    def save_session(self, session: ExamSession) -> None:
+    def save_session(self, session: SessionResponse) -> None:
         pass
 
     @abstractmethod
-    def get_session(self, session_id: str) -> Optional[ExamSession]:
+    def get_session(self, session_id: str) -> Optional[SessionResponse]:
         pass
 
     @abstractmethod
@@ -38,6 +38,15 @@ class LocalFileStorageService(BaseStorageService):
 
         self._ensure_dirs()
 
+    def list_sessions(self) -> List[SessionResponse]:
+        sessions = []
+        for filename in sorted(os.listdir(self.sessions_dir)):
+            if filename.startswith("session_") and filename.endswith(".json"):
+                session = self.get_session(filename[len("session_"):-len(".json")])
+                if session:
+                    sessions.append(session)
+        return sessions
+
     def _ensure_dirs(self) -> None:
         os.makedirs(self.sessions_dir, exist_ok=True)
         os.makedirs(self.events_dir, exist_ok=True)
@@ -48,20 +57,20 @@ class LocalFileStorageService(BaseStorageService):
     def _events_file_path(self, session_id: str) -> str:
         return os.path.join(self.events_dir, f"events_{session_id}.jsonl")
 
-    def save_session(self, session: ExamSession) -> None:
+    def save_session(self, session: SessionResponse) -> None:
         path = self._session_file_path(session.session_id)
         with self._lock:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(session.model_dump(), f, indent=2, ensure_ascii=False)
 
-    def get_session(self, session_id: str) -> Optional[ExamSession]:
+    def get_session(self, session_id: str) -> Optional[SessionResponse]:
         path = self._session_file_path(session_id)
         if not os.path.exists(path):
             return None
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return ExamSession(**data)
+                return SessionResponse(**data)
         except Exception:
             return None
 

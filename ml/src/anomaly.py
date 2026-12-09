@@ -37,21 +37,10 @@ class IsolationForestAnomalyDetector:
         return self.model.decision_function(X)
 
     def calculate_risk_score(self, X: Union[pd.DataFrame, np.ndarray]) -> np.ndarray:
-        """Convert Isolation Forest decision function score to normalized risk score [0.0, 1.0].
-        
-        Higher risk score indicates higher likelihood of anomalous/suspicious behavior.
-        """
-        scores = self.decision_function(X)
-        # Scale scores to [0, 1] range: lower decision_function -> higher risk score
-        min_score = np.min(scores)
-        max_score = np.max(scores)
-        
-        if max_score == min_score:
-            return np.zeros_like(scores)
-
-        # Invert so lower score maps to higher risk (1.0 = maximum anomaly)
-        risk_scores = 1.0 - (scores - min_score) / (max_score - min_score + 1e-8)
-        return np.clip(risk_scores, 0.0, 1.0)
+        """Invert Isolation Forest's fixed-range raw score for batch-independent ranking."""
+        if not self.is_fitted:
+            raise RuntimeError("IsolationForest model is not fitted yet.")
+        return np.clip(-self.model.score_samples(X), 0.0, 1.0)
 
     def save(self, file_path: str) -> None:
         """Save model to disk using joblib."""

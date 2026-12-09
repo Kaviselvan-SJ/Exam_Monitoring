@@ -22,6 +22,8 @@ class EventDispatcher:
         validator: Optional[EventValidator] = None,
         statistics: Optional[StatisticsTracker] = None,
         failed_log_path: Optional[str] = None,
+        persist_failures: bool = True,
+        capture_event=None,
     ):
         self.event_bus = event_bus
         self.validator = validator or EventValidator()
@@ -32,7 +34,11 @@ class EventDispatcher:
         else:
             self.failed_log_path = os.path.abspath("data/raw/failed_events.jsonl")
 
-        self._ensure_failed_log_dir()
+        self.persist_failures = persist_failures
+        self.capture_event = capture_event
+        self.failed_captures = 0
+        if persist_failures:
+            self._ensure_failed_log_dir()
         self._lock = threading.Lock()
 
     def _ensure_failed_log_dir(self) -> None:
@@ -64,6 +70,14 @@ class EventDispatcher:
         if validation_result.is_valid and validation_result.event:
             # Valid event: record stats and publish to thread-safe EventBus
             self.statistics.record_event(validation_result.event)
+            if self.capture_event:
+                try:
+                    self.capture_event(validation_result.event.to_dict())
+                    return True
+                except Exception:
+                    self.failed_captures += 1
+                    logger.exception("Could not store captured event %s", validation_result.event.event_id)
+                    return False
             published = self.event_bus.publish(validation_result.event)
             if not published:
                 logger.warning("Failed to publish valid event %s to EventBus (queue full).", validation_result.event.event_id)
@@ -71,7 +85,8 @@ class EventDispatcher:
         else:
             # Invalid event: record in stats and persist to error log
             self.statistics.record_invalid()
-            self._log_failed_event(validation_result)
+            if self.persist_failures:
+                self._log_failed_event(validation_result)
             return False
 
     def get_statistics_summary(self) -> Dict[str, Any]:

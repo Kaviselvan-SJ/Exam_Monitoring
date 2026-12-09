@@ -1,13 +1,13 @@
 :root {
   --bg-main: #0B0F17;
-  --bg-card: rgba(17, 24, 39, 0.75);
+  --bg-card: #121b29;
   --bg-card-hover: rgba(30, 41, 59, 0.85);
   --border-card: rgba(255, 255, 255, 0.08);
   --border-accent: rgba(99, 102, 241, 0.3);
 
   --text-primary: #F8FAFC;
   --text-secondary: #94A3B8;
-  --text-muted: #64748B;
+  --text-muted: #9cabc0;
 
   --accent-blue: #3B82F6;
   --accent-indigo: #6366F1;
@@ -36,12 +36,8 @@ body {
 
 .glass-card {
   background: var(--bg-card);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-card);
   border-radius: 12px;
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
-  transition: all 0.25s ease-in-out;
 }
 
 .glass-card:hover {
@@ -49,7 +45,7 @@ body {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, var(--accent-indigo), var(--accent-purple));
+  background: #395bad;
   color: white;
   border: none;
   border-radius: 8px;
@@ -161,4 +157,87 @@ select option:checked {
 
 input, textarea {
   color-scheme: dark;
+}
+
+
+.workspace-layout { display: grid; grid-template-columns: 208px minmax(0, 1fr); flex: 1; }
+.workspace-main { padding: clamp(16px, 3vw, 36px); width: min(100%, 1480px); margin-inline: auto; }
+.workspace-sidebar { border-right: 1px solid var(--border-card); padding: 20px 12px; display: grid; align-content: start; gap: 20px; }
+.workspace-sidebar nav { display: grid; gap: 4px; }
+.workspace-sidebar a { color: var(--text-secondary); text-decoration: none; padding: 9px 12px; border-radius: 4px; }
+.workspace-sidebar a:hover, .workspace-sidebar a.active { color: var(--text-primary); background: #223047; }
+.workspace-sidebar a.active { box-shadow: inset 2px 0 #87a9ff; }
+.workspace-stack { display: grid; gap: 18px; }
+.workspace-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; }
+.workspace-columns > * { min-width: 0; }
+.workspace-heading-group { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-width: 0; }
+.workspace-heading-group > * { min-width: 0; }
+.workspace-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.workspace-header h1 { font-size: 1.45rem; }
+.workspace-header p { color: var(--text-secondary); }
+.workspace-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.workspace-controls label, .workspace-field { display: grid; gap: 5px; font-size: .875rem; }
+.workspace-controls > label { min-width: 0; max-width: 100%; }
+.workspace-controls input, .workspace-controls select, .workspace-field select {
+  background: #121b29; border: 1px solid #465671; border-radius: 4px; min-height: 37px;
+  padding: 6px 10px; color: var(--text-primary); font: inherit; max-width: 100%;
+}
+.workspace-gate { max-width: 640px; margin: 48px auto; padding: 16px; }
+.workspace-gate > a { display: inline-block; margin-top: 12px; }
+.staff-dialog {
+  width: min(540px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: clamp(16px, 5vw, 32px);
+  color: var(--text-primary);
+  overflow: auto;
+}
+.staff-dialog::backdrop { background: #080d18cc; }
+.staff-create-result { padding: 10px 12px; border-left: 2px solid #6cc9a5; background: #173036; color: #a4ecd2; }
+.staff-dialog label { display: block; margin-bottom: 6px; color: var(--text-secondary); font-size: .8rem; font-weight: 700; }
+.staff-dialog input:focus-visible, .staff-dialog select:focus-visible { outline: 2px solid #a9c1ff !important; }
+.staff-dialog-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border-card); }
+.workspace-table { width: 100%; border-collapse: collapse; text-align: left; font-size: .875rem; }
+.workspace-table thead { background: #172234; color: var(--text-secondary); }
+.workspace-table th, .workspace-table td { padding: 10px 12px; border-bottom: 1px solid var(--border-card); vertical-align: middle; }
+.workspace-table th { font-weight: 600; }
+.workspace-table a { color: #b2c6ff; }
+.workspace-table small { display: block; color: var(--text-secondary); }
+.exam-state { border-left: 2px solid #8291ac; padding-inline-start: 7px; white-space: nowrap; }
+.state-active { border-color: #45c894; color: #83e2bd; }
+.state-upcoming { border-color: #77a8f5; color: #aacaed; }
+.state-cancelled, .inline-error { color: #ffc0be; }
+.inline-error { background: #322124; border-inline-start: 2px solid #ef8280; padding: 8px 12px; }
+.workspace-confirmation { border: 1px solid #a15a60; padding: 14px; background: #222131; }
+.workspace-confirmation .workspace-controls { margin-top: 8px; }
+.assignment-list { display: grid; gap: 6px; list-style: none; }
+.assignment-list li { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.danger { background: #a43640; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible, .table-wrap:focus-visible {
+  outline: 2px solid #a9c1ff; outline-offset: 3px;
+}
+a.btn-primary, a.btn-secondary { text-decoration: none; }
+@media (max-width: 760px) {
+  .workspace-layout { grid-template-columns: minmax(0, 1fr); }
+  .workspace-sidebar { border-right: 0; border-bottom: 1px solid var(--border-card); padding: 10px; }
+  .workspace-sidebar nav { display: flex; flex-wrap: wrap; }
+  .workspace-sidebar > button { justify-self: start; }
+}
+
+
+.workspace-top {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  padding: 12px clamp(12px, 3vw, 28px); border-bottom: 1px solid var(--border-card); background: #121b29;
+}
+.workspace-top a { display: inline-flex; color: var(--text-primary); align-items: center; gap: 8px; text-decoration: none; }
+.workspace-account { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.workspace-account small { display: block; color: var(--text-secondary); overflow-wrap: anywhere; }
+.alert-connection { font-size: .75rem; color: var(--text-secondary); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+
+@media (max-width: 560px) {
+  .alert-panel { position: fixed !important; top: 84px !important; right: 12px !important; }
 }

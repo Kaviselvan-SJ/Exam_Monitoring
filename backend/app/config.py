@@ -1,6 +1,7 @@
 import os
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
@@ -18,14 +19,12 @@ class Settings(BaseSettings):
     DATA_DIR: str = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
     
     LOG_LEVEL: str = "INFO"
-    CORS_ORIGINS: List[str] = ["*"]
-
-    # Security API Key placeholder
-    API_KEY: str = "dev-secret-api-key"
+    CORS_ORIGINS: List[str] = []
+    SECRET_KEY: str = ""
 
     # PostgreSQL Database Settings
     POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = "postgres"
+    POSTGRES_PASSWORD: str = ""
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_DB: str = "exam_monitoring_db"
@@ -34,7 +33,10 @@ class Settings(BaseSettings):
     def get_database_url(self) -> str:
         if self.DATABASE_URL:
             return self.DATABASE_URL
-        return f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+        return URL.create(
+            "postgresql", username=self.POSTGRES_USER, password=self.POSTGRES_PASSWORD, host=self.POSTGRES_HOST,
+            port=self.POSTGRES_PORT, database=self.POSTGRES_DB,
+        ).render_as_string(hide_password=False)
 
 
     model_config = SettingsConfigDict(

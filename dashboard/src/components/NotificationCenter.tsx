@@ -8,82 +8,93 @@ export const NotificationCenter: React.FC = () => {
   const [filter, setFilter] = useState<string>('ALL');
   const [toast, setToast] = useState<NotificationItem | null>(null);
 
+  const [connection, setConnection] = useState('Connecting');
   useEffect(() => {
-    // Establish WebSocket Connection
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = (window.location.port === '5173' || window.location.port === '3000' || !window.location.port)
-      ? `${window.location.hostname}:8000`
-      : window.location.host;
-    const wsUrl = `${protocol}//${host}/api/v1/ws/notifications`;
+    const token = localStorage.getItem('staff_token');
+    if (!token) return;
+    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const endpoint = `${scheme}//${window.location.host}/api/v1/ws/notifications`;
+    let socket: WebSocket | null = null;
+    let reconnect: number | undefined;
+    let toastTimer: number | undefined;
+    let cursor = '0';
+    let caughtUp = false;
+    let scope: string | undefined;
+    let attempts = 0;
+    let stopped = false;
 
-
-    let ws: WebSocket | null = null;
-    let reconnectTimeout: any = null;
-
-    const connectWS = () => {
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        console.log('[NotificationCenter] Connected to WebSocket notification stream.');
-      };
-
-      ws.onmessage = (event) => {
+    const connect = () => {
+      if (stopped) return;
+      socket = new WebSocket(`${endpoint}?after=${encodeURIComponent(cursor)}`,
+        ['exam-monitoring', token]);
+      socket.onmessage = event => {
+        if (stopped) return;
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'pong') return;
-
-          let msg = `${data.student_name} (${data.roll_number}): ${data.event_type}`;
+          if (data.type === 'scope') {
+            if (scope && scope !== data.scope) { setNotifications([]); setToast(null); }
+            scope = data.scope;
+            return;
+          }
+          if (data.type === 'checkpoint') {
+            cursor = data.cursor;
+            attempts = 0;
+            if (data.caught_up !== false) {
+              caughtUp = true;
+              setConnection('Live');
+            } else {
+              setConnection('Loading recent alerts');
+            }
+            return;
+          }
+          if (!data.cursor || !data.event_type) return;
+          cursor = data.cursor;
+          let message = `${data.student_name || 'Candidate'}: ${data.event_type.replace(/_/g, ' ')}`;
           if (data.event_type === 'BLOCKED_APPLICATION_DETECTED') {
-            msg = `Blocked Application (${data.data?.application || 'prohibited app'}) launched by ${data.student_name} (${data.roll_number})`;
+            message = `${data.student_name}: restricted application detected (${data.data?.application || 'application'})`;
           } else if (data.event_type === 'BLOCKED_WEBSITE_ACCESS') {
-            msg = `Blocked Website (${data.data?.domain || 'prohibited url'}) accessed by ${data.student_name} (${data.roll_number})`;
+            message = `${data.student_name}: restricted site (${data.data?.domain || 'website'})`;
           } else if (data.event_type === 'EXAM_ENDED') {
-            msg = `Exam session ended for ${data.student_name} (${data.roll_number}) [Reason: ${data.data?.reason || 'Completed'}]`;
+            message = `Exam ended: ${data.session_id}`;
           }
-
-          const newItem: NotificationItem = {
-            id: `NOTIF-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-            event_type: data.event_type,
-            session_id: data.session_id,
-            student_id: data.student_id,
-            roll_number: data.roll_number,
-            student_name: data.student_name,
-            timestamp: data.timestamp || new Date().toISOString(),
-            severity: data.severity || 'HIGH',
-            message: msg,
-            read: false,
-            data: data.data,
+          if (data.received_at && Date.parse(data.received_at) - Date.parse(data.timestamp) >= 30_000) {
+            message += ' · Delivered after a delay';
+          }
+          const item: NotificationItem = {
+            id: data.cursor, event_type: data.event_type, session_id: data.session_id,
+            student_id: data.student_id ?? '', roll_number: data.roll_number ?? '',
+            student_name: data.student_name ?? '', timestamp: data.timestamp,
+            severity: data.severity, message, read: false, data: data.data,
           };
-
-          setNotifications((prev) => [newItem, ...prev]);
-
-          // Show Toast for CRITICAL / HIGH
-          if (newItem.severity === 'CRITICAL' || newItem.severity === 'HIGH') {
-            setToast(newItem);
-            setTimeout(() => {
-              setToast(null);
-            }, 6000);
+          setNotifications(previous => previous.some(existing => existing.id === item.id)
+            ? previous : [item, ...previous].slice(0, 150));
+          if (caughtUp && (item.severity === 'HIGH' || item.severity === 'CRITICAL')) {
+            setToast(item);
+            window.clearTimeout(toastTimer);
+            toastTimer = window.setTimeout(() => setToast(null), 6000);
           }
-        } catch (err) {
-          console.error('Error parsing notification event:', err);
+        } catch (error) {
+          console.warn('Invalid notification message', error);
         }
       };
-
-      ws.onclose = () => {
-        reconnectTimeout = setTimeout(connectWS, 4000);
+      socket.onclose = event => {
+        if (stopped) return;
+        if (event.code === 1008) {
+          setNotifications([]); setToast(null); setConnection('Access expired'); return;
+        }
+        setConnection('Reconnecting');
+        const delay = Math.min(15000, 1000 * 2 ** attempts) + Math.random() * 400;
+        attempts += 1;
+        reconnect = window.setTimeout(connect, delay);
       };
-
-      ws.onerror = (err) => {
-        console.warn('[NotificationCenter] WebSocket error:', err);
-        ws?.close();
-      };
+      socket.onerror = () => socket?.close();
     };
-
-    connectWS();
-
+    connect();
     return () => {
-      if (reconnectTimeout) clearTimeout(reconnectTimeout);
-      if (ws) ws.close();
+      stopped = true;
+      window.clearTimeout(reconnect);
+      window.clearTimeout(toastTimer);
+      socket?.close();
     };
   }, []);
 
@@ -141,7 +152,7 @@ export const NotificationCenter: React.FC = () => {
             </div>
             <div style={{ fontSize: '0.85rem', marginTop: '2px', lineHeight: 1.3 }}>{toast.message}</div>
           </div>
-          <button onClick={() => setToast(null)} style={{ background: 'none', border: 'none', color: '#FFF', cursor: 'pointer' }}>
+          <button aria-label="Dismiss alert" onClick={() => setToast(null)} style={{ background: 'none', border: 'none', color: '#FFF', cursor: 'pointer' }}>
             <X size={16} />
           </button>
         </div>
@@ -150,6 +161,8 @@ export const NotificationCenter: React.FC = () => {
       {/* Bell Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
+        aria-label="Notifications"
+        aria-expanded={isOpen}
         style={{
           position: 'relative',
           padding: '8px 12px',
@@ -164,6 +177,7 @@ export const NotificationCenter: React.FC = () => {
         }}
       >
         <Bell size={18} />
+        <span className="alert-connection" role="status">{connection}</span>
         {unreadCount > 0 && (
           <span
             style={{
@@ -189,12 +203,12 @@ export const NotificationCenter: React.FC = () => {
 
       {/* Drawer Dropdown */}
       {isOpen && (
-        <div
+        <div className="alert-panel"
           style={{
             position: 'absolute',
             top: '48px',
             right: 0,
-            width: '380px',
+            width: 'min(380px, calc(100vw - 24px))',
             maxHeight: '500px',
             background: '#111827',
             border: '1px solid rgba(255,255,255,0.12)',

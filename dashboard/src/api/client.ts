@@ -1,10 +1,13 @@
 import axios from 'axios';
 import {
   ExamSession,
+  LabDirectory,
   StudentExamSession,
   CreateExamSessionPayload,
   TelemetryEvent,
   LLMReviewResult,
+  ReviewHistory,
+  StudentAnalysisResult,
   ReviewStatus,
   StaffUser,
   AdminDashboardData,
@@ -86,19 +89,13 @@ export const fetchStudentSessionDetails = async (sessionId: string, studentId: s
   }
 };
 
-export const fetchStudentTimeline = async (sessionId: string, studentId: string): Promise<TelemetryEvent[]> => {
-  try {
-    const response = await api.get<TelemetryEvent[]>(`/exam-sessions/${sessionId}/students/${studentId}/timeline`);
-    return response.data || [];
-  } catch (error) {
-    console.error(`Error fetching timeline for student ${studentId}:`, error);
-    return [];
-  }
-};
+export const fetchStudentTimeline = async (
+  sessionId: string, studentId: string, params: URLSearchParams, signal: AbortSignal,
+) => (await api.get<TelemetryEvent[]>(`/exam-sessions/${sessionId}/students/${studentId}/timeline`, { params, signal })).data;
 
-export const fetchStudentAnalysis = async (sessionId: string, studentId: string): Promise<any> => {
+export const fetchStudentAnalysis = async (sessionId: string, studentId: string): Promise<StudentAnalysisResult | null> => {
   try {
-    const response = await api.get(`/exam-sessions/${sessionId}/students/${studentId}/analysis`);
+    const response = await api.get<StudentAnalysisResult>(`/exam-sessions/${sessionId}/students/${studentId}/analysis`);
     return response.data;
   } catch (error) {
     console.error(`Error running analysis for student ${studentId}:`, error);
@@ -106,9 +103,20 @@ export const fetchStudentAnalysis = async (sessionId: string, studentId: string)
   }
 };
 
-export const requestStudentLLMReview = async (sessionId: string, studentId: string): Promise<LLMReviewResult | null> => {
+export const fetchStudentLLMReview = async (sessionId: string, studentId: string, reviewId?: string): Promise<LLMReviewResult | null> => {
   try {
-    const response = await api.post<LLMReviewResult>(`/exam-sessions/${sessionId}/students/${studentId}/llm-review`);
+    const response = await api.get<LLMReviewResult>(`/exam-sessions/${sessionId}/students/${studentId}/llm-review`, { params: { review_id: reviewId } });
+    return response.data;
+  } catch (error) {
+    console.error(`Error fetching existing LLM review for student ${studentId}:`, error);
+    return null;
+  }
+};
+
+export const requestStudentLLMReview = async (sessionId: string, studentId: string, examQuestion?: string): Promise<LLMReviewResult | null> => {
+  try {
+    const payload = examQuestion ? { exam_question: examQuestion } : {};
+    const response = await api.post<LLMReviewResult>(`/exam-sessions/${sessionId}/students/${studentId}/llm-review`, payload, { timeout: 20000 });
     return response.data;
   } catch (error) {
     console.error(`Error requesting LLM review for student ${studentId}:`, error);
@@ -120,12 +128,14 @@ export const updateStudentReviewStatus = async (
   sessionId: string,
   studentId: string,
   reviewStatus: ReviewStatus,
-  notes?: string
+  notes?: string,
+  assessmentId?: string,
 ): Promise<boolean> => {
   try {
     await api.post(`/exam-sessions/${sessionId}/students/${studentId}/review`, {
       review_status: reviewStatus,
       notes,
+      assessment_id: assessmentId,
     });
     return true;
   } catch (error) {
@@ -134,43 +144,47 @@ export const updateStudentReviewStatus = async (
   }
 };
 
-export const exportSessionReport = async (sessionId: string, format: 'json' | 'csv'): Promise<void> => {
-  try {
-    const response = await api.get(`/reports/${sessionId}/export?format=${format}`, {
-      responseType: 'blob',
-    });
-    const blob = new Blob([response.data], { type: format === 'csv' ? 'text/csv' : 'application/json' });
-    const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `session_${sessionId}_report.${format}`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  } catch (error) {
-    console.error('Failed to export report from API:', error);
-    alert(`Report export created for session ${sessionId} (${format.toUpperCase()}).`);
-  }
+function saveDownload(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export const exportSessionReport = async (sessionId: string, format: 'json' | 'csv') => {
+  const response = await api.get(`/reports/${encodeURIComponent(sessionId)}/export`, {
+    params: { format }, responseType: 'blob', timeout: 60000,
+  });
+  saveDownload(response.data, `session_${sessionId}_report.${format}`);
 };
 
-export const staffLogin = async (email: string, password: string): Promise<{ success: boolean; user?: any; error?: string }> => {
+export const staffLogin = async (
+  identifier: string, password: string, portal: 'ADMIN' | 'STAFF',
+): Promise<{ token: string } | { error: string }> => {
   try {
-    const response = await api.post('/auth/staff/login', { email, password });
-    if (response.data && response.data.token) {
-      localStorage.setItem('staff_token', response.data.token);
-      localStorage.setItem('staff_user', JSON.stringify(response.data));
-      return { success: true, user: response.data };
+    const { data } = await api.post('/auth/staff/login', { username_or_email: identifier, password, portal });
+    if (typeof data?.token !== 'string' || !data.token || data.role !== portal) {
+      return { error: 'The sign-in response could not be verified. Try again.' };
     }
-    return { success: false, error: 'Login failed' };
-  } catch (error: any) {
-    const detail = error.response?.data?.detail || 'Invalid username/email or password';
-    return { success: false, error: detail };
+    localStorage.setItem('staff_token', data.token);
+    localStorage.removeItem('staff_user');
+    return { token: data.token };
+  } catch (error) {
+    if (axios.isAxiosError(error)) {
+      const status = error.response?.status;
+      const detail = error.response?.data?.detail;
+      if ((status === 401 || status === 403) && typeof detail === 'string') return { error: detail };
+      if (!status || status >= 500) return { error: 'The sign-in service is unavailable. Please try again.' };
+    }
+    return { error: 'Sign-in could not be completed. Check your details and try again.' };
   }
 };
 
 export const staffHeartbeat = async (currentSessionName?: string): Promise<boolean> => {
   try {
-    await api.post('/auth/staff/heartbeat', { current_session_name: currentSessionName });
+    await api.post('/auth/staff/heartbeat', { current_session: currentSessionName });
     return true;
   } catch (error) {
     return false;
@@ -233,4 +247,58 @@ export const fetchStaffUsers = async (): Promise<StaffUser[]> => {
     console.error('Error fetching staff members:', error);
     return [];
   }
+};
+
+export const exportStudentRecord = async (sessionId: string, studentId: string): Promise<void> => {
+  const response = await api.get(
+    `/reports/${encodeURIComponent(sessionId)}/students/${encodeURIComponent(studentId)}/export`,
+    { responseType: 'blob' },
+  );
+  saveDownload(response.data, `student-${studentId}-evidence.json`);
+};
+
+export const fetchReviewHistory = async (sessionId: string, studentId: string): Promise<ReviewHistory | null> => {
+  try {
+    const response = await api.get<ReviewHistory>(`/exam-sessions/${sessionId}/students/${studentId}/review-history`);
+    return response.data;
+  } catch {
+    return null;
+  }
+};
+
+export const fetchStaffIdentity = async () =>
+  (await api.get<{ role: string; user_id: string; institution_id: string; name: string; email: string }>('/auth/staff/me')).data;
+
+export const loadStaffList = async () => (await api.get<StaffUser[]>('/admin/staff')).data;
+
+export const fetchLabs = async () => (await api.get<LabDirectory>('/labs')).data;
+
+export const createLab = async (name: string) => { await api.post('/labs', { name }); };
+
+export const setLabAssignment = async (labId: string, staffId: string, assigned: boolean) => {
+  const url = `/labs/${encodeURIComponent(labId)}/staff/${encodeURIComponent(staffId)}`;
+  await api.request({ url, method: assigned ? 'PUT' : 'DELETE' });
+};
+
+export const searchExamSessions = async (
+  params: { status?: string; lab_id?: string; search?: string; limit?: number; offset?: number },
+  signal?: AbortSignal,
+) => (await api.get<ExamSession[]>('/exam-sessions', { params, signal })).data;
+
+export const loadExamRoster = async (examId: string, signal?: AbortSignal) =>
+  (await api.get<StudentExamSession[]>(`/exam-sessions/${examId}/students`, { signal })).data;
+
+export const loadExam = async (examId: string, signal?: AbortSignal) =>
+  (await api.get<ExamSession>(`/exam-sessions/${examId}`, { signal })).data;
+
+export const addRosterStudent = async (examId: string, rollNumber: string) =>
+  api.post(`/exam-sessions/${examId}/students`, { roll_number: rollNumber });
+
+export const requestError = (error: unknown, fallback: string) => {
+  if (axios.isAxiosError(error)) {
+    if (error.response?.status === 401) return 'Sign in again to continue.';
+    if (error.response?.status === 403 || error.response?.status === 404) return 'This record is unavailable or outside your assignments.';
+    if (typeof error.response?.data?.detail === 'string') return error.response.data.detail;
+  }
+  return fallback;
 };

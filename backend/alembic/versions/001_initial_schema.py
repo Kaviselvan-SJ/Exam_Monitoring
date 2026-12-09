@@ -48,7 +48,7 @@ def upgrade() -> None:
         sa.Column('start_time', sa.DateTime(timezone=True), nullable=False),
         sa.Column('end_time', sa.DateTime(timezone=True), nullable=True),
         sa.Column('event_count', sa.Integer(), nullable=False),
-        sa.Column('session_metadata', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+        sa.Column('session_metadata', sa.JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(['exam_id'], ['exams.exam_id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['student_id'], ['students.student_id'], ondelete='CASCADE'),
@@ -65,7 +65,7 @@ def upgrade() -> None:
         sa.Column('timestamp', sa.DateTime(timezone=True), nullable=False),
         sa.Column('event_type', sa.String(length=64), nullable=False),
         sa.Column('source', sa.String(length=64), nullable=False),
-        sa.Column('data', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+        sa.Column('data', sa.JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(['session_id'], ['sessions.session_id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('event_id')
@@ -82,8 +82,8 @@ def upgrade() -> None:
         sa.Column('session_id', sa.String(length=64), nullable=False),
         sa.Column('risk_score', sa.Float(), nullable=False),
         sa.Column('risk_level', sa.String(length=32), nullable=False),
-        sa.Column('features', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-        sa.Column('explanation', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+        sa.Column('features', sa.JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=False),
+        sa.Column('explanation', sa.JSON().with_variant(postgresql.JSONB(), "postgresql"), nullable=True),
         sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
         sa.ForeignKeyConstraint(['session_id'], ['sessions.session_id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('prediction_id')

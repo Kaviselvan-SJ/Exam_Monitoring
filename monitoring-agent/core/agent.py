@@ -4,6 +4,8 @@ import os
 import signal
 import sys
 import time
+from random import uniform
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Any
 
 from core.event_bus import EventBus
@@ -24,9 +26,57 @@ logger = logging.getLogger(__name__)
 class MonitoringAgent:
     """Main Agent Controller coordinating configuration, event bus, logger, and signal monitors."""
 
-    def __init__(self, config_path: str):
+    @staticmethod
+    def heartbeat_delay(deadline: float) -> float:
+        return min(uniform(10, 14), max(0, deadline - time.monotonic()))
+
+    @staticmethod
+    def online_deadline(admission: dict) -> float:
+        end = datetime.fromisoformat(admission["exam_end_time_iso"])
+        server = datetime.fromisoformat(admission["server_time_iso"])
+        return time.monotonic() + max(0, (end - server).total_seconds())
+
+    @staticmethod
+    def align_capture_clock(admission: dict) -> None:
+        server = datetime.fromisoformat(admission["server_time_iso"])
+        admission["capture_clock_offset"] = (server - datetime.now(timezone.utc)).total_seconds()
+
+    @classmethod
+    def for_online_exam(cls, admission: dict, backend_url: str, outbox=None):
+        workspace = os.environ.get("EXAM_WORKSPACE") or os.path.join(
+            os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ExamMonitoring", "workspace",
+        )
+        capture_event = None
+        upload_token = admission.get("capture_upload_token")
+        if upload_token:
+            if "capture_clock_offset" not in admission:
+                cls.align_capture_clock(admission)
+            if outbox is None:
+                from core.capture_outbox import CaptureOutbox
+                outbox = CaptureOutbox()
+                outbox.start()
+            endpoint = backend_url.rstrip("/") + "/events"
+            clock_offset = admission.get("capture_clock_offset", 0)
+
+            def capture_event(event):
+                observed = datetime.fromisoformat(event["timestamp"])
+                event["timestamp"] = (observed + timedelta(seconds=clock_offset)).isoformat()
+                outbox.store(endpoint, upload_token, event)
+
+        return cls(config={
+            "student_id": admission["student_id"],
+            "session_id": admission["session_id"],
+            "backend_url": backend_url,
+            "blocked_applications": admission.get("blocked_applications", []),
+            "enforcement_mode": admission.get("enforcement_mode", "ALERT_ONLY"),
+            "capture_clipboard_text": admission.get("capture_clipboard_text") is True,
+            "exam_directory": os.path.abspath(workspace),
+        }, participation_token=admission["token"], capture_event=capture_event)
+
+    def __init__(self, config_path: str = "", *, config: dict | None = None, participation_token: str = "",
+                 capture_event=None):
         self.config_path = os.path.abspath(config_path)
-        self.config = self._load_config()
+        self.config = config if config is not None else self._load_config()
         
         self.student_id = self.config.get("student_id", "STUDENT-001")
         self.session_id = self.config.get("session_id", "SESSION-001")
@@ -49,7 +99,7 @@ class MonitoringAgent:
             self.exam_directory = exam_dir
 
 
-        self.event_bus = EventBus()
+        self.event_bus = EventBus(maxsize=256) if participation_token else EventBus()
         self.validator = EventValidator()
         self.statistics = StatisticsTracker()
         
@@ -67,16 +117,20 @@ class MonitoringAgent:
         if not backend_url.endswith("/events"):
             backend_url = f"{backend_url.rstrip('/')}/events"
 
-        self.http_dispatcher = HTTPEventDispatcher(api_url=backend_url)
+        self.http_dispatcher = HTTPEventDispatcher(api_url=backend_url, participation_token=participation_token)
+        self.capture_event = capture_event
 
         self.event_dispatcher = EventDispatcher(
             event_bus=self.event_bus,
             validator=self.validator,
             statistics=self.statistics,
             failed_log_path=self.failed_log_path,
+            persist_failures=not participation_token,
+            capture_event=capture_event,
         )
 
-        self.raw_logger = RawLogger(log_path=self.raw_log_path, event_bus=self.event_bus, http_dispatcher=self.http_dispatcher)
+        self.raw_logger = RawLogger(log_path=self.raw_log_path, event_bus=self.event_bus,
+                                    http_dispatcher=self.http_dispatcher, persist_local=not participation_token)
         self.monitors: List[BaseMonitor] = []
         self._running = False
 
@@ -152,7 +206,8 @@ class MonitoringAgent:
                 student_id=self.student_id,
                 session_id=self.session_id,
                 event_bus=self.event_bus,
-                poll_interval=self.poll_interval,
+                poll_interval=min(self.poll_interval, 0.25),
+                capture_text=self.config.get("capture_clipboard_text") is True,
                 event_dispatcher=self.event_dispatcher,
             )
             self.monitors.append(cm)
@@ -178,6 +233,26 @@ class MonitoringAgent:
                 logger.error("Failed to start monitor %s: %s", getattr(monitor, 'source_name', 'unknown'), e)
 
         logger.info("Monitoring Agent successfully started with %d active monitors.", len(self.monitors))
+
+    def capture_health(self) -> dict:
+        return {
+            "ready_sensors": [monitor.source_name for monitor in self.monitors if monitor.is_ready()]
+                             if self.raw_logger.is_alive() else [],
+            "lost_events": (self.event_bus.dropped_count() + self.raw_logger.failed_deliveries
+                            + self.event_dispatcher.failed_captures
+                            + self.statistics.get_stats_summary()["invalid_events_count"]),
+        }
+
+    def pause_and_drain(self, timeout: float = 10) -> bool:
+        for monitor in self.monitors:
+            monitor.stop()
+        return (not any(monitor.is_alive() for monitor in self.monitors)
+                and self.event_bus.wait_for_idle(timeout))
+
+    def resume_capture(self) -> None:
+        for monitor in self.monitors:
+            if not monitor.is_alive():
+                monitor.start()
 
     def stop(self) -> None:
         """Stop all monitors, flush event bus queue, and terminate logger cleanly."""
