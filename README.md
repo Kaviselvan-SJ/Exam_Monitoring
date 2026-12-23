@@ -15,7 +15,7 @@ This system is **NOT** a keylogger, spyware, or invasive surveillance system.
 - No continuous screenshot capture
 - No personal messages or file contents outside specified exam workspace
 - No sensitive personal information or passwords
-- No full clipboard contents (only copy/paste metadata)
+- Clipboard capture defaults to copy/paste metadata. An exam can opt in to text excerpts of up to 2,000 characters, as shown on the student readiness screen.
 
 ---
 

@@ -1,8 +1,14 @@
 import logging
 import os
 import sys
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+from alembic.migration import MigrationContext
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, select
+from sqlalchemy.exc import IntegrityError
 
 # Ensure app package is in sys.path when running via main.py
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -10,8 +16,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import settings
 from db.session import SessionLocal, engine
 from models.db_models import Institution, LEGACY_INSTITUTION, StaffUser
-from sqlalchemy import inspect, select
-from alembic.migration import MigrationContext
 from routers import health, sessions, events, auth, reports, exam_sessions, websocket, admin, labs
 from utils.security import hash_password
 
@@ -25,19 +29,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-from contextlib import asynccontextmanager
-
-
 def _bootstrap_default_admin() -> None:
     """Create the initial ADMIN account from env vars if configured and missing."""
     email = settings.DEFAULT_ADMIN_EMAIL.strip().lower()
     password = settings.DEFAULT_ADMIN_PASSWORD
     if not email or not password:
         return
-    from uuid import uuid4
+    existing_account = select(StaffUser.staff_id).filter_by(email=email)
 
     with SessionLocal() as db:
-        if db.scalar(select(StaffUser).filter_by(email=email)):
+        if db.scalar(existing_account) is not None:
             return
         if not db.get(Institution, LEGACY_INSTITUTION):
             db.add(Institution(institution_id=LEGACY_INSTITUTION, name="Existing institution"))
@@ -51,7 +52,13 @@ def _bootstrap_default_admin() -> None:
                 hashed_password=hash_password(password),
             )
         )
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if db.scalar(existing_account) is None:
+                raise
+            return
         logger.info("Bootstrapped default ADMIN account: %s", email)
 
 

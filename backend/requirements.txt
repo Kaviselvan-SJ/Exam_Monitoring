@@ -1,5 +1,6 @@
 fastapi>=0.100.0
 uvicorn>=0.22.0
+websockets>=14
 pydantic>=2.0.0
 pydantic-settings>=2.0.0
 httpx>=0.24.0
@@ -7,6 +8,10 @@ pytest>=7.0.0
 sqlalchemy>=2.0.0
 alembic>=1.10.0
 psycopg2-binary>=2.9.0
+pytz>=2024.1
+-r ../data-pipeline/requirements.txt
+-r ../ml/requirements.txt
+-r ../risk_engine/requirements.txt
 
 
 pandas>=2.0,<3

@@ -9,6 +9,8 @@ import pytest
 _test_directory = TemporaryDirectory(prefix="exam-monitoring-tests-")
 os.environ["DATABASE_URL"] = "sqlite:///" + str(Path(_test_directory.name) / "test.sqlite")
 os.environ["SECRET_KEY"] = "integration-test-only-signing-secret-key"
+os.environ["DEFAULT_ADMIN_EMAIL"] = ""
+os.environ["DEFAULT_ADMIN_PASSWORD"] = ""
 os.environ["GEMINI_API_KEY"] = ""
 os.environ["DATA_DIR"] = str(Path(_test_directory.name) / "data")
 _backend = Path(__file__).parent / "backend"

@@ -12,9 +12,10 @@ export const NotificationCenter: React.FC = () => {
   useEffect(() => {
     const token = localStorage.getItem('staff_token');
     if (!token) return;
-    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsBase = import.meta.env.VITE_WS_BASE_URL || `${scheme}//${window.location.host}/api/v1`;
-    const endpoint = `${wsBase}/ws/notifications`;
+    const base = import.meta.env.VITE_WS_BASE_URL || import.meta.env.VITE_API_BASE_URL || '/api/v1';
+    const endpoint = new URL(base, window.location.origin);
+    endpoint.protocol = ['https:', 'wss:'].includes(endpoint.protocol) ? 'wss:' : 'ws:';
+    endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, '')}/ws/notifications`;
     let socket: WebSocket | null = null;
     let reconnect: number | undefined;
     let toastTimer: number | undefined;
@@ -26,8 +27,8 @@ export const NotificationCenter: React.FC = () => {
 
     const connect = () => {
       if (stopped) return;
-      socket = new WebSocket(`${endpoint}?after=${encodeURIComponent(cursor)}`,
-        ['exam-monitoring', token]);
+      endpoint.searchParams.set('after', cursor);
+      socket = new WebSocket(endpoint, ['exam-monitoring', token]);
       socket.onmessage = event => {
         if (stopped) return;
         try {

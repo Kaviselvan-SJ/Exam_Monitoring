@@ -123,22 +123,22 @@ class StudentDesktopApp(tk.Tk):
 
         # Fields
         ttk.Label(form_frame, text="Exam Session Code *").grid(row=0, column=0, sticky="w", pady=8, padx=5)
-        self.session_code_var = tk.StringVar(value="CS101_TEST")
+        self.session_code_var = tk.StringVar()
         e1 = self._create_styled_entry(form_frame, self.session_code_var)
         e1.grid(row=0, column=1, sticky="ew", pady=8, padx=5, ipady=4)
 
         ttk.Label(form_frame, text="Roll Number *").grid(row=1, column=0, sticky="w", pady=8, padx=5)
-        self.roll_no_var = tk.StringVar(value="23CSE101")
+        self.roll_no_var = tk.StringVar()
         e2 = self._create_styled_entry(form_frame, self.roll_no_var)
         e2.grid(row=1, column=1, sticky="ew", pady=8, padx=5, ipady=4)
 
         ttk.Label(form_frame, text="Full Student Name *").grid(row=2, column=0, sticky="w", pady=8, padx=5)
-        self.name_var = tk.StringVar(value="John Doe")
+        self.name_var = tk.StringVar()
         e3 = self._create_styled_entry(form_frame, self.name_var)
         e3.grid(row=2, column=1, sticky="ew", pady=8, padx=5, ipady=4)
 
         ttk.Label(form_frame, text="Password").grid(row=3, column=0, sticky="w", pady=8, padx=5)
-        self.password_var = tk.StringVar(value="password123")
+        self.password_var = tk.StringVar()
         e4 = self._create_styled_entry(form_frame, self.password_var, show="*")
         e4.grid(row=3, column=1, sticky="ew", pady=8, padx=5, ipady=4)
 

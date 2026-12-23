@@ -5,7 +5,7 @@
 This procedure supersedes older examples that use demo accounts, automatic local databases, or anonymous API calls.
 
 1. Set `DATABASE_URL` to the dedicated PostgreSQL database. Set `SECRET_KEY` to a unique random production secret of at least 32 characters. Configure explicit `CORS_ORIGINS` if a separate dashboard origin is required.
-2. Install the backend, data-pipeline, ML, and risk-engine requirements. From the `backend` directory, use `python -m alembic upgrade head` before starting the API. Verify a backup before migrating an existing installation. Revision 002 preserves revision 001 tables in the PostgreSQL schema `exam_monitoring_legacy`. Manually reconcile populated legacy data or an unversioned online database in staging before deploying.
+2. Install `backend/requirements.txt` from the repository root. It includes the data-pipeline, ML, and risk-engine dependencies. From the `backend` directory, use `python -m alembic upgrade head` before starting the API. Verify a backup before migrating an existing installation. Revision 002 preserves revision 001 tables in the PostgreSQL schema `exam_monitoring_legacy`. Manually reconcile populated legacy data or an unversioned online database in staging before deploying.
 3. From `backend`, create the first administrator with `python app/provision.py admin <email> <name>`. The password prompt does not echo. Create other staff through the admin interface.
 4. Provision a student with `python app/provision.py student <roll-number> <name>`. Use the same command to reset a legacy student's password. Assign each student with `python app/provision.py assign <exam-id-or-code> <roll-number>` before the exam. The current access model grants each exam to its creator and administrators.
 5. Serve the dashboard, API and WebSocket upgrade under the same trusted HTTPS origin. Configure the reverse proxy's forwarded scheme and restrict which proxies the backend trusts. Use HTTP only for local testing. Check `/api/v1/ready` before accepting traffic.
@@ -71,7 +71,11 @@ npm run build
 npm run dev
 ```
 - Access at: `http://localhost:5173`
-- Default faculty login credentials:
+
+For a separate Vercel dashboard deployment, set `VITE_API_BASE_URL` to the HTTPS
+API base, including `/api/v1`, before building. Configure the API host to accept
+WebSocket upgrades and add the dashboard's exact HTTPS origin to the backend's
+`CORS_ORIGINS` list. Set `VITE_WS_BASE_URL` only if alerts use a separate base.
 
 ---
 
@@ -101,10 +105,11 @@ python student_desktop_app.py
 
 ### Packaging with PyInstaller:
 ```powershell
-cd d:\Exam_Monitoring\monitoring-agent
-pyinstaller StudentExamClient.spec
+cd d:\Exam_Monitoring
+python -m pip install -r monitoring-agent/requirements.txt pyinstaller
+python -m PyInstaller StudentExamClient.spec
 ```
-The standalone binary will be located in `monitoring-agent\dist\StudentExamClient.exe`.
+The standalone binary will be located in `dist\StudentExamClient.exe`.
 
 ---
 
@@ -113,7 +118,7 @@ The standalone binary will be located in `monitoring-agent\dist\StudentExamClien
 Run the complete test suite across all subsystems:
 
 ```powershell
-# Run all Python tests (51 unit & integration tests)
+# Run all Python unit and integration tests from the repository root
 pytest
 
 # Run Browser Extension tests (Jest)
