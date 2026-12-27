@@ -50,9 +50,10 @@ export function Login({ admin, onSignIn }: { admin: boolean; onSignIn: (token: s
           </button>
         </form>
 
-        <Link className="login-alternate" to={admin ? '/login' : '/admin'}>
+        {loading && <p role="status" className="login-description">The first sign-in after a break can take up to two minutes.</p>}
+        {!loading && <Link className="login-alternate" to={admin ? '/login' : '/admin'}>
           {admin ? 'Staff sign-in' : 'Administrator sign-in'}
-        </Link>
+        </Link>}
       </section>
     </main>
   );

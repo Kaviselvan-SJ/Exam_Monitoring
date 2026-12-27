@@ -18,6 +18,9 @@ const api = axios.create({
   timeout: 8000,
 });
 
+// The first request after an idle period may need to wait for the API to start.
+const signInTimeout = 120_000;
+
 // Attach JWT Auth Token if present
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('staff_token');
@@ -164,7 +167,9 @@ export const staffLogin = async (
   identifier: string, password: string, portal: 'ADMIN' | 'STAFF',
 ): Promise<{ token: string } | { error: string }> => {
   try {
-    const { data } = await api.post('/auth/staff/login', { username_or_email: identifier, password, portal });
+    const { data } = await api.post('/auth/staff/login',
+      { username_or_email: identifier, password, portal },
+      { timeout: signInTimeout });
     if (typeof data?.token !== 'string' || !data.token || data.role !== portal) {
       return { error: 'The sign-in response could not be verified. Try again.' };
     }
@@ -266,8 +271,9 @@ export const fetchReviewHistory = async (sessionId: string, studentId: string): 
   }
 };
 
-export const fetchStaffIdentity = async () =>
-  (await api.get<{ role: string; user_id: string; institution_id: string; name: string; email: string }>('/auth/staff/me')).data;
+export const fetchStaffIdentity = async (signal?: AbortSignal) =>
+  (await api.get<{ role: string; user_id: string; institution_id: string; name: string; email: string }>(
+    '/auth/staff/me', { timeout: signInTimeout, signal })).data;
 
 export const loadStaffList = async () => (await api.get<StaffUser[]>('/admin/staff')).data;
 

@@ -35,11 +35,11 @@ const MainLayout: React.FC = () => {
   }, []);
   useEffect(() => {
     if (!token) return;
-    let current = true;
-    fetchStaffIdentity().then(user => {
-      if (current) { setIdentity(user); setState('ready'); setCheckedToken(token); }
+    const controller = new AbortController();
+    fetchStaffIdentity(controller.signal).then(user => {
+      if (!controller.signal.aborted) { setIdentity(user); setState('ready'); setCheckedToken(token); }
     }).catch(error => {
-      if (!current) return;
+      if (controller.signal.aborted) return;
       const unauthorized = axios.isAxiosError(error) && error.response?.status === 401;
       if (unauthorized && localStorage.getItem('staff_token') === token) {
         localStorage.removeItem('staff_token');
@@ -49,7 +49,7 @@ const MainLayout: React.FC = () => {
       setState(unauthorized ? 'unauthorized' : 'error');
       setCheckedToken(token);
     });
-    return () => { current = false; };
+    return () => controller.abort();
   }, [token, attempt]);
   if (!token || (checkedToken === token && state === 'unauthorized')) {
     if (adminEntry || staffEntry) return <Login key={adminEntry ? 'admin' : 'staff'} admin={adminEntry} onSignIn={setToken} />;
