@@ -1,100 +1,188 @@
-# AI-Assisted Academic Cheating Detection Through Behavioral Activity Monitoring
+# Exam Monitoring
 
-A consent-based academic integrity monitoring system that analyzes behavioral signals during authorized programming or examination sessions and produces a risk score indicating whether a session warrants faculty review.
+Exam Monitoring helps faculty review activity during authorized programming exams. Students join through a Windows client and pair a Chrome or Edge extension. Faculty can follow live alerts, inspect a student's timeline, record a review decision, and export evidence. A risk score flags activity for human review. It cannot establish misconduct on its own.
 
----
+[Staff sign-in](https://exam-monitoring-cse.vercel.app/login) · [Administrator sign-in](https://exam-monitoring-cse.vercel.app/admin) · [API readiness](https://exam-monitoring-api.onrender.com/api/v1/ready) · [Deployment guide](docs/deployment_guide.md)
 
-## 🔒 Privacy & Ethical Guidelines
+## Run a three-laptop test
 
-This system is **NOT** a keylogger, spyware, or invasive surveillance system.
+Use one laptop for the faculty dashboard and two Windows laptops for students. For three simultaneous students, run a third student client on the faculty laptop in a separate Windows user session. Each student needs a distinct account. The hosted setup works across different networks.
 
-### Explicitly Excluded Signal Sources:
-- No keylogger or raw keystroke monitoring
-- No webcam or video capture
-- No microphone or audio recording
-- No continuous screenshot capture
-- No personal messages or file contents outside specified exam workspace
-- No sensitive personal information or passwords
-- Clipboard capture defaults to copy/paste metadata. An exam can opt in to text excerpts of up to 2,000 characters, as shown on the student readiness screen.
+### Faculty
 
----
+1. Check that the [Render API](https://exam-monitoring-api.onrender.com/api/v1/ready) returns `{"status":"ready"}`. The first sign-in after an idle period may take up to two minutes.
+2. Confirm that each student has an account in the same institution as the exam. An administrator can [provision accounts](#provision-accounts) against the database used by the deployment.
+3. Sign in to the dashboard, choose **Create exam**, select the appropriate lab, and set a start and end time in India Standard Time. For a test, use **ALERT_ONLY** and leave clipboard text capture off.
+4. Open the exam. Under **Assign a provisioned student**, enter each roll number and select **Add to roster**. This assigns an existing account to the exam.
+5. Give each participant the [Windows test kit](#build-the-windows-test-kit), the shared exam code, and their own login details. Explain the monitoring policy and obtain consent before pairing.
 
-## 🏗️ High-Level Architecture
+### Students
 
+Extract the entire ZIP. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, select **Load unpacked**, and choose the extracted `BrowserExtension` folder containing `manifest.json`. Keep that folder in place while the extension is installed.
+
+| Where to enter the address | Hosted value |
+| --- | --- |
+| Windows client → Backend API URL | `https://exam-monitoring-api.onrender.com/api/v1` |
+| Extension → Exam server settings | `https://exam-monitoring-api.onrender.com/api/v1/events` |
+
+1. During the exam window, open `StudentExamClient.exe`. Enter your exam code, roll number, name, password, and the Windows client URL above.
+2. On the readiness screen, review the restrictions and clipboard policy. Select **Copy browser pairing credential**. Keep this credential private.
+3. Open the extension, enter the events URL, paste the credential, and select **Pair browser**. Allow access to the exam server when prompted. **Browser monitoring begins when pairing succeeds.**
+4. Return to the desktop client and select **Launch Monitored Examination Session**. Edit a test file in the displayed workspace and visit a harmless test page.
+5. Submit from the desktop client. Disconnect the browser after submission and keep both clients open until pending records have synced.
+
+### Verify the result
+
+Check the roster for each student's desktop and browser status. Confirm that the file edit and page visit appear under the correct roll number. After everyone submits, end the exam and download each **Student record**. Check pending and rejected event counts before relying on the export.
+
+| Symptom | What to check |
+| --- | --- |
+| Student cannot join | Verify the exam window, code, institution, account password, and roster assignment. |
+| Browser pairing fails | Check the `/events` suffix, host permission, and credential from the current sign-in. |
+| File events are missing | Edit a file inside the watched folder. The default is `%LOCALAPPDATA%\ExamMonitoring\workspace`. Set `EXAM_WORKSPACE` before launching to change it. |
+| Dashboard loads but sign-in fails | Check API readiness, the selected staff or admin portal, and the [deployment settings](#hosted-configuration). |
+
+## Build the Windows test kit
+
+On a Windows build machine, use Python 3.12, Node.js 20, and npm. Run the following PowerShell commands from the repository root. The resulting ZIP contains the executable and the unpacked extension. Students can use it without installing Python or Node.js.
+
+```powershell
+python -m pip install -r monitoring-agent/requirements.txt pyinstaller
+python -m PyInstaller StudentExamClient.spec
+npm --prefix browser-extension ci
+npm --prefix browser-extension run build
+
+$kit = New-Item -ItemType Directory -Path "build/kit-$([guid]::NewGuid())"
+$extension = New-Item -ItemType Directory -Path "$kit/BrowserExtension"
+Copy-Item dist/StudentExamClient.exe $kit
+Copy-Item browser-extension/manifest.json $extension
+Copy-Item browser-extension/src,browser-extension/dist $extension -Recurse
+Compress-Archive -Path "$kit/*" -DestinationPath dist/Exam-Monitoring-Windows-Test-Kit.zip -Force
 ```
-Student Windows Machine
-        |
-        v
-Monitoring Agent
-        |
-        +-- Process Monitor
-        +-- Active Window Monitor
-        +-- File Monitor
-        +-- Clipboard Monitor
-        +-- Browser Extension
-        |
-        v
-Event Collection Layer
-        |
-        v
-Raw JSONL Logs
-        |
-        v
-FastAPI Backend
-        |
-        v
-PostgreSQL
-        |
-        v
-Data Cleaning / Feature Engineering
-        |
-        v
-ML Detection
-        |
-        v
-Risk Scoring Engine
-        |
-        v
-React Faculty Dashboard
+
+Share `dist/Exam-Monitoring-Windows-Test-Kit.zip` with the testers. Send individual credentials separately.
+
+## Local development
+
+Use a dedicated PostgreSQL database. The example below starts PostgreSQL 15 through Docker Compose on the loopback interface. Run it from the repository root in PowerShell with Docker running. Use a fresh password for a new database or the existing password for an initialized Compose volume.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt -r monitoring-agent/requirements.txt
+$env:POSTGRES_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'PostgreSQL password' -AsSecureString)).Password
+$env:SECRET_KEY = python -c "import secrets; print(secrets.token_urlsafe(48))"
+docker compose up -d --wait
+Set-Location backend
+python -m alembic upgrade head
 ```
 
----
+The API uses `DATABASE_URL` when set. For the local Compose example, leave it unset and keep the same terminal open so the backend and provisioning commands use the same settings.
 
-## 📋 Unified Event Schema
+### Provision accounts
 
-Every collected event adheres strictly to the standardized schema:
+Run these commands from `backend/` against the intended database. Each command prompts for a password of at least 12 characters. Use unique test roll numbers. **Running the student command for an existing roll number resets that account's password.**
+
+```powershell
+python app/provision.py admin admin@example.invalid "Test Administrator"
+python app/provision.py student TEST01 "Test Student One"
+python app/provision.py student TEST02 "Test Student Two"
+```
+
+These commands default to the `legacy` institution. For another institution, append `--institution <id>` to each command. See the [institution and lab setup guide](docs/deployment_guide.md#phase-4-institution-and-laboratory-setup).
+
+### Start the API and dashboard
+
+From the configured backend terminal, run the API.
+
+```powershell
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal at the repository root, start the dashboard.
+
+```powershell
+npm --prefix dashboard ci
+npm --prefix dashboard run dev
+```
+
+Open the [local administrator portal](http://localhost:5173/admin) or [interactive API documentation](http://127.0.0.1:8000/docs). Vite forwards API and WebSocket traffic to port 8000. For a single-machine test, use `http://127.0.0.1:8000/api/v1` in the desktop client and append `/events` in the extension. Remote clients require HTTPS.
+
+## Hosted configuration
+
+| Service | Setting | Value |
+| --- | --- | --- |
+| Vercel | Project root | `dashboard` |
+| Vercel | `VITE_API_BASE_URL` | `https://exam-monitoring-api.onrender.com/api/v1` |
+| Vercel | `VITE_WS_BASE_URL` | Optional. Defaults to the API address with the WebSocket scheme. |
+| Render | `CORS_ORIGINS` | `["https://exam-monitoring-cse.vercel.app"]` |
+| Render | `DATABASE_URL` | PostgreSQL connection URL for the deployed database |
+| Render | `SECRET_KEY` | Stable random secret of at least 32 characters, shared by all API workers |
+
+Keep database credentials and signing secrets on the backend. After editing Vite variables, rebuild and redeploy the dashboard. The backend needs access to the repository's sibling pipeline, ML, and risk engine directories. Apply migrations before starting the API. See the [deployment guide](docs/deployment_guide.md) for backup, recovery, and LAN setup.
+
+## What the system records
+
+- The Windows agent observes process activity, active window titles, file changes in the exam workspace, and clipboard changes. It excludes raw keystrokes, webcam footage, microphone audio, and continuous screenshots.
+- Clipboard capture defaults to metadata. If the organizer enables text capture, authorized staff can review excerpts of up to 2,000 characters. The desktop readiness screen displays the exam policy.
+- The paired extension records domains, page titles, supported search queries, AI tool visits, and restricted-site events. Use a dedicated browser profile for testing.
+- Both clients queue events locally during interruptions and retry delivery. The API uses event IDs to deduplicate retries. External AI review requires explicit backend configuration.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Windows[Windows client] -->|HTTPS| API[FastAPI]
+    Browser[Browser extension] -->|HTTPS| API
+    API <--> DB[(PostgreSQL)]
+    API --> Features[Feature extraction]
+    Features --> Models[ML inference]
+    Models --> Risk[Risk scoring]
+    Risk --> API
+    API <-->|REST and WebSocket| Dashboard[Faculty dashboard]
+```
+
+The [API event schema](backend/app/schemas/event.py) defines the event envelope. For example, a browser visit can produce the following record.
 
 ```json
 {
-  "event_id": "UUID v4",
-  "timestamp": "ISO 8601 UTC timestamp string",
-  "student_id": "string",
-  "session_id": "string",
-  "event_type": "string (e.g., process_start, window_change, file_modify, clipboard_event, browser_navigation)",
-  "source": "string (monitoring_agent | browser_extension)",
-  "data": { ... }
+  "event_id": "cad46bfc-f6cd-4be5-822a-735ed4c797bc",
+  "timestamp": "2026-08-20T10:15:00Z",
+  "student_id": "STUDENT-001",
+  "session_id": "SESS-example",
+  "event_type": "DOMAIN_VISIT",
+  "source": "browser_extension",
+  "data": {
+    "domain": "example.org",
+    "title": "Example Domain",
+    "is_ai_tool": false
+  }
 }
 ```
 
----
+## Run checks
 
-## 📁 Repository Structure
+From the repository root, activate the Python environment and install the npm dependencies for both projects as shown above. The Python suite uses a temporary SQLite database. The final command runs a synthetic multi-worker recovery test.
 
+```powershell
+python -m pytest -q
+npm --prefix browser-extension test -- --runInBand
+npm --prefix browser-extension run build
+npm --prefix dashboard run build
+python scripts/qualify_online.py --students 8 --proctors 3 --workers 2 --duration 55 --event-interval 2 --recovery
 ```
-academic-cheating-detection/
-│
-├── monitoring-agent/      # Windows system signal collector (Python, psutil, pywin32, watchdog)
-├── browser-extension/     # Browser signal collector (TypeScript/JS Chrome/Edge Extension APIs)
-├── backend/               # Ingestion API & management (FastAPI, SQLAlchemy/PostgreSQL, Pydantic)
-├── data-pipeline/         # Data cleaning & feature engineering pipeline (Pandas, NumPy)
-├── ml/                    # Anomaly detection & risk scoring models (Scikit-learn, XGBoost)
-├── dashboard/             # Faculty review & session analytics interface (React, Vite, Recharts)
-├── data/                  # Standard data directories for raw JSONL, cleaned data, features
-│   ├── raw/
-│   ├── cleaned/
-│   └── features/
-├── tests/                 # End-to-end and integration tests
-├── docs/                  # System documentation & API specifications
-├── docker-compose.yml     # Infrastructure services configuration
-└── README.md
-```
+
+For PostgreSQL qualification, see [release qualification](docs/deployment_guide.md#phase-5-release-qualification).
+
+## Repository map
+
+| Directory | Responsibility |
+| --- | --- |
+| [dashboard](dashboard/) | React and Vite faculty portal |
+| [backend](backend/) | FastAPI routes, account provisioning, database migrations, and alerts |
+| [monitoring-agent](monitoring-agent/) | Windows client, sensors, and offline delivery |
+| [browser-extension](browser-extension/) | Chrome and Edge extension |
+| [data-generator](data-generator/) and [data-pipeline](data-pipeline/) | Synthetic sessions, cleaning, and feature extraction |
+| [ml](ml/) and [risk_engine](risk_engine/) | Model training, inference, scoring, and explanations |
+| [tests](tests/) and [scripts](scripts/) | Integration tests and workload qualification |
+| [docs](docs/) | Architecture, API reference, and deployment procedures |
