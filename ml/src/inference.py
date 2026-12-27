@@ -29,7 +29,11 @@ class BehavioralInferenceEngine:
         self._load_artifacts()
         digest = sha256()
         for artifact in (self.model_path, self.scaler_path, self.encoder_path, self.iso_path, self.features_path):
-            digest.update(sha256(Path(artifact).read_bytes()).digest())
+            content = Path(artifact).read_bytes()
+            if artifact == self.features_path:
+                # Git may check out the feature list with Windows line endings.
+                content = content.replace(b"\r\n", b"\n")
+            digest.update(sha256(content).digest())
         self.model_version = digest.hexdigest()
 
     def _load_artifacts(self) -> None:
