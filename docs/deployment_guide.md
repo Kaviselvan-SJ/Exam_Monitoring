@@ -21,7 +21,7 @@ This guide describes how to run and verify all components of the Academic Integr
 
 ## 1. Prerequisites
 
-- Python 3.10+ (tested with Python 3.12)
+- Python 3.11+ (tested with Python 3.12)
 - Node.js 18+ and npm
 - Docker & Docker Compose, or an existing PostgreSQL installation
 - Google Chrome, Microsoft Edge, or Brave Browser (for browser extension)

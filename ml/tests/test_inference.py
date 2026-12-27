@@ -3,7 +3,16 @@ import pytest
 import pandas as pd
 
 from train import train_and_select_best_model
-from inference import BehavioralInferenceEngine
+from inference import BehavioralInferenceEngine, load_session_row
+
+
+def test_session_lookup_never_falls_back_to_someone_else(tmp_path):
+    csv = tmp_path / "sessions.csv"
+    csv.write_text("session_id,copy_count\n001,2\n002,3\n002,4\n")
+    assert load_session_row(csv, "001")["copy_count"] == 2
+    for identifier in ("002", "003"):
+        with pytest.raises(ValueError, match="exactly one"):
+            load_session_row(csv, identifier)
 
 
 @pytest.fixture
@@ -52,3 +61,9 @@ def test_inference_engine(trained_models_setup):
     assert "composite_risk_score" in result
     assert "is_flagged" in result
     assert result["predicted_label"] in ["NORMAL", "NORMAL_WITH_REFERENCE", "SUSPICIOUS", "AI_ASSISTED"]
+    assert sum(result["probabilities"].values()) == pytest.approx(1.0)
+    assert result == BehavioralInferenceEngine(model_dir).predict_session(sample_dict)
+    with pytest.raises(ValueError, match="No recognized"):
+        engine.predict_session({"student_id": "missing-data"})
+    with pytest.raises(ValueError, match="exactly one"):
+        engine.predict_session(df_sample.iloc[:0])

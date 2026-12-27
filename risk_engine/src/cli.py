@@ -2,7 +2,6 @@ import argparse
 import json
 import os
 import sys
-import pandas as pd
 
 # Add ml/src and risk_engine/src to sys.path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +11,7 @@ if ml_src not in sys.path:
 
 from risk_schemas import ScoringConfig
 from scoring import RiskScoringEngine
-from inference import BehavioralInferenceEngine
+from inference import BehavioralInferenceEngine, load_session_row
 
 
 
@@ -44,15 +43,10 @@ def main():
         print(f"Feature dataset not found at: {args.data_path}")
         sys.exit(1)
 
-    df_features = pd.read_csv(args.data_path)
-    if args.session_id and "session_id" in df_features.columns:
-        match = df_features[df_features["session_id"] == args.session_id]
-        if not match.empty:
-            sample_row = match.iloc[0].to_dict()
-        else:
-            sample_row = df_features.iloc[0].to_dict()
-    else:
-        sample_row = df_features.iloc[0].to_dict()
+    try:
+        sample_row = load_session_row(args.data_path, args.session_id)
+    except ValueError as error:
+        parser.error(str(error))
 
     # 1. ML Inference Engine prediction
     ml_engine = BehavioralInferenceEngine(model_dir=args.model_dir)

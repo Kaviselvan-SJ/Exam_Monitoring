@@ -128,6 +128,41 @@ Keep database credentials and signing secrets on the backend. After editing Vite
 - The paired extension records domains, page titles, supported search queries, AI tool visits, and restricted-site events. Use a dedicated browser profile for testing.
 - Both clients queue events locally during interruptions and retry delivery. The API uses event IDs to deduplicate retries. External AI review requires explicit backend configuration.
 
+## Machine learning model
+
+The API uses a **100-tree Random Forest** to classify session patterns as `NORMAL`, `NORMAL_WITH_REFERENCE`, `SUSPICIOUS`, or `AI_ASSISTED`. Each tree votes through its class probabilities, which the forest averages. The same saved model and feature values give the same prediction. Random sampling happens during training with a fixed seed.
+
+The six inputs are window switch count, search count, distinct domain count, recognized AI site visit count, clipboard change count, and mean time from a preceding search to a clipboard change. These are behavioral signals. A visit to an AI site alone cannot establish how a student used it. The model excludes student IDs, session IDs, clipboard text, and search text.
+
+The dashboard combines a classifier component (50%), an Isolation Forest anomaly score (25%), and behavioral rules (25%). A blocked application or website incident sets a minimum composite score of 0.75. Class probabilities are uncalibrated. Review the timeline and capture gaps before interpreting a score, particularly for short sessions.
+
+### Synthetic benchmark
+
+The [benchmark generator](ml/src/benchmark.py) creates partial sessions with missing events, background searches and copies, and occasional incidental AI site visits. It removes simulated paste events and page durations because the current clients do not measure them. The 1,200 sessions span 666 synthetic student IDs. Each ID belongs to one partition only.
+
+Training used 716 sessions. Validation on 242 sessions selected Random Forest over logistic regression and XGBoost by macro precision, with macro F1 as the tie-breaker. The following results use the remaining 242 sessions.
+
+| Classifier | Correct predictions | Accuracy | Macro F1 |
+| --- | ---: | ---: | ---: |
+| Always predict the most common training label | 97 / 242 | 40.1% | — |
+| Previous logistic regression (commit `5a532d6`) | 113 / 242 | 46.7% | 0.338 |
+| Current Random Forest | 235 / 242 | 97.1% | 0.975 |
+
+Of the seven mistakes, one ordinary session was labeled suspicious, five reference sessions were labeled normal, and one AI-assisted session was labeled normal. The benchmark tests recognition of scripted patterns from the same generator. **Accuracy on real exams is unknown.** Establish that separately using independently reviewed, consented sessions from unseen students and exams. [Full metrics and confusion matrices](ml/reports/metrics.json)
+
+### Reproduce the benchmark
+
+From the repository root, use Python 3.12 with the backend requirements installed. These commands write to `build/ml` so you can compare the new results with the packaged model.
+
+```powershell
+python ml/src/benchmark.py --seed 2026 --count 1200 --output build/ml/paired.csv
+python ml/src/train.py --online --data-path build/ml/paired.csv --model-dir build/ml/models --report-dir build/ml/reports
+python ml/src/inference.py --model-dir build/ml/models --data-path build/ml/paired.csv --session-id SYN-SES-0001
+python risk_engine/src/cli.py --model-dir build/ml/models --data-path build/ml/paired.csv --session-id SYN-SES-0001
+```
+
+The inference command shows the model's standalone output. The risk engine command includes the dashboard's rule weighting. See [model files and training details](ml/README.md).
+
 ## Architecture
 
 ```mermaid

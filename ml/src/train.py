@@ -20,6 +20,12 @@ from evaluate import evaluate_classifier_model, print_evaluation_summary
 from anomaly import IsolationForestAnomalyDetector
 
 
+ONLINE_FEATURES = [
+    "context_switch_count", "search_count", "external_site_count", "ai_site_visit_count",
+    "copy_count", "search_to_copy_time",
+]
+
+
 def training_splits(data: pd.DataFrame):
     data = data.reset_index(drop=True)
     features, labels, names = prepare_features_and_target(data)
@@ -54,10 +60,15 @@ def train_and_select_best_model(
     data_path: str = "data/features/synthetic_session_features.csv",
     output_model_dir: str = "ml/models",
     output_report_dir: str = "ml/reports",
+    online: bool = False,
 ) -> None:
     """Train supervised classifiers and Isolation Forest anomaly detector, evaluate, select best, and serialize artifacts."""
     print(f"Loading and preprocessing feature dataset from: {data_path}...")
     dataset = load_dataset(data_path).reset_index(drop=True)
+    if online:
+        dataset = dataset[["session_id", "student_id", *ONLINE_FEATURES, "label"]]
+        if dataset["session_id"].isna().any() or dataset["session_id"].duplicated().any():
+            raise ValueError("Online training requires one row per distinct session")
     (X_train, X_validation, X_test), (y_train, y_validation, y_test), scaler, label_encoder, feature_names = (
         training_splits(dataset)
     )
@@ -67,8 +78,8 @@ def train_and_select_best_model(
     # Initialize supervised models
     models = {
         "logistic_regression": LogisticRegression(max_iter=1000, random_state=42),
-        "random_forest": RandomForestClassifier(n_estimators=100, random_state=42),
-        "xgboost": XGBClassifier(eval_metric="mlogloss", random_state=42),
+        "random_forest": RandomForestClassifier(n_estimators=100, min_samples_leaf=3, random_state=42),
+        "xgboost": XGBClassifier(eval_metric="mlogloss", random_state=42, n_jobs=2),
 
     }
 
@@ -119,6 +130,9 @@ def train_and_select_best_model(
     # Save metrics report JSON
     summary_report = {
         "best_model_selected": best_name,
+        "features": feature_names,
+        "student_count": int(dataset.student_id.nunique()) if "student_id" in dataset else None,
+        "majority_baseline_accuracy": float((y_test == pd.Series(y_train).mode()[0]).mean()),
         "validation_models": all_metrics,
         "held_out_test": test_metrics,
         "split_sizes": {"train": len(X_train), "validation": len(X_validation), "test": len(X_test)},
@@ -154,5 +168,6 @@ if __name__ == "__main__":
         help="Directory to save evaluation report JSON",
     )
 
+    parser.add_argument("--online", action="store_true", help="Use features supported by the online clients")
     args = parser.parse_args()
-    train_and_select_best_model(args.data_path, args.model_dir, args.report_dir)
+    train_and_select_best_model(args.data_path, args.model_dir, args.report_dir, online=args.online)

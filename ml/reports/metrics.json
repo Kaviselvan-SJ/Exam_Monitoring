@@ -1,39 +1,49 @@
 {
-  "best_model_selected": "logistic_regression",
-  "models": {
+  "best_model_selected": "random_forest",
+  "features": [
+    "context_switch_count",
+    "search_count",
+    "external_site_count",
+    "ai_site_visit_count",
+    "copy_count",
+    "search_to_copy_time"
+  ],
+  "student_count": 666,
+  "majority_baseline_accuracy": 0.40082644628099173,
+  "validation_models": {
     "logistic_regression": {
-      "accuracy": 1.0,
-      "precision_macro": 1.0,
-      "precision_weighted": 1.0,
-      "recall_macro": 1.0,
-      "recall_weighted": 1.0,
-      "f1_macro": 1.0,
-      "f1_weighted": 1.0,
-      "roc_auc_weighted": 1.0,
+      "accuracy": 0.9628099173553719,
+      "precision_macro": 0.9725764813928721,
+      "precision_weighted": 0.9642518324829731,
+      "recall_macro": 0.9594159236556143,
+      "recall_weighted": 0.9628099173553719,
+      "f1_macro": 0.9653861003861004,
+      "f1_weighted": 0.9628335301062574,
+      "roc_auc_weighted": 0.9981609729445674,
       "confusion_matrix": [
         [
-          3,
-          0,
-          0,
+          34,
+          1,
+          1,
           0
         ],
         [
           0,
-          8,
+          96,
           0,
+          1
+        ],
+        [
+          0,
+          5,
+          67,
           0
         ],
         [
           0,
+          1,
           0,
-          6,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          3
+          36
         ]
       ],
       "classes": [
@@ -42,41 +52,41 @@
         "NORMAL_WITH_REFERENCE",
         "SUSPICIOUS"
       ],
-      "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      1.00      1.00         3\n               NORMAL       1.00      1.00      1.00         8\nNORMAL_WITH_REFERENCE       1.00      1.00      1.00         6\n           SUSPICIOUS       1.00      1.00      1.00         3\n\n             accuracy                           1.00        20\n            macro avg       1.00      1.00      1.00        20\n         weighted avg       1.00      1.00      1.00        20\n"
+      "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      0.94      0.97        36\n               NORMAL       0.93      0.99      0.96        97\nNORMAL_WITH_REFERENCE       0.99      0.93      0.96        72\n           SUSPICIOUS       0.97      0.97      0.97        37\n\n             accuracy                           0.96       242\n            macro avg       0.97      0.96      0.97       242\n         weighted avg       0.96      0.96      0.96       242\n"
     },
     "random_forest": {
-      "accuracy": 1.0,
-      "precision_macro": 1.0,
-      "precision_weighted": 1.0,
-      "recall_macro": 1.0,
-      "recall_weighted": 1.0,
-      "f1_macro": 1.0,
-      "f1_weighted": 1.0,
-      "roc_auc_weighted": 1.0,
+      "accuracy": 0.9752066115702479,
+      "precision_macro": 0.9841736694677872,
+      "precision_weighted": 0.9761013496307615,
+      "recall_macro": 0.9691253753753755,
+      "recall_weighted": 0.9752066115702479,
+      "f1_macro": 0.9762107682386896,
+      "f1_weighted": 0.975205888532927,
+      "roc_auc_weighted": 0.9972073357521185,
       "confusion_matrix": [
         [
+          35,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          97,
+          0,
+          0
+        ],
+        [
+          0,
           3,
-          0,
-          0,
+          69,
           0
         ],
         [
           0,
-          8,
-          0,
-          0
-        ],
-        [
-          0,
-          0,
-          6,
-          0
-        ],
-        [
-          0,
-          0,
-          0,
-          3
+          1,
+          1,
+          35
         ]
       ],
       "classes": [
@@ -85,41 +95,41 @@
         "NORMAL_WITH_REFERENCE",
         "SUSPICIOUS"
       ],
-      "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      1.00      1.00         3\n               NORMAL       1.00      1.00      1.00         8\nNORMAL_WITH_REFERENCE       1.00      1.00      1.00         6\n           SUSPICIOUS       1.00      1.00      1.00         3\n\n             accuracy                           1.00        20\n            macro avg       1.00      1.00      1.00        20\n         weighted avg       1.00      1.00      1.00        20\n"
+      "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      0.97      0.99        36\n               NORMAL       0.95      1.00      0.97        97\nNORMAL_WITH_REFERENCE       0.99      0.96      0.97        72\n           SUSPICIOUS       1.00      0.95      0.97        37\n\n             accuracy                           0.98       242\n            macro avg       0.98      0.97      0.98       242\n         weighted avg       0.98      0.98      0.98       242\n"
     },
     "xgboost": {
-      "accuracy": 1.0,
-      "precision_macro": 1.0,
-      "precision_weighted": 1.0,
-      "recall_macro": 1.0,
-      "recall_weighted": 1.0,
-      "f1_macro": 1.0,
-      "f1_weighted": 1.0,
-      "roc_auc_weighted": 1.0,
+      "accuracy": 0.9793388429752066,
+      "precision_macro": 0.9813634042297524,
+      "precision_weighted": 0.9794747095719599,
+      "recall_macro": 0.9818513745704467,
+      "recall_weighted": 0.9793388429752066,
+      "f1_macro": 0.9814964421751761,
+      "f1_weighted": 0.9793265118713063,
+      "roc_auc_weighted": 0.9982766420951537,
       "confusion_matrix": [
         [
-          3,
-          0,
-          0,
-          0
-        ],
-        [
-          0,
-          8,
+          35,
+          1,
           0,
           0
         ],
         [
           0,
+          94,
+          2,
+          1
+        ],
+        [
           0,
-          6,
+          1,
+          71,
           0
         ],
         [
           0,
           0,
           0,
-          3
+          37
         ]
       ],
       "classes": [
@@ -128,7 +138,58 @@
         "NORMAL_WITH_REFERENCE",
         "SUSPICIOUS"
       ],
-      "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      1.00      1.00         3\n               NORMAL       1.00      1.00      1.00         8\nNORMAL_WITH_REFERENCE       1.00      1.00      1.00         6\n           SUSPICIOUS       1.00      1.00      1.00         3\n\n             accuracy                           1.00        20\n            macro avg       1.00      1.00      1.00        20\n         weighted avg       1.00      1.00      1.00        20\n"
+      "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      0.97      0.99        36\n               NORMAL       0.98      0.97      0.97        97\nNORMAL_WITH_REFERENCE       0.97      0.99      0.98        72\n           SUSPICIOUS       0.97      1.00      0.99        37\n\n             accuracy                           0.98       242\n            macro avg       0.98      0.98      0.98       242\n         weighted avg       0.98      0.98      0.98       242\n"
     }
-  }
+  },
+  "held_out_test": {
+    "accuracy": 0.9710743801652892,
+    "precision_macro": 0.9785373608903021,
+    "precision_weighted": 0.9724014242730821,
+    "recall_macro": 0.9733549482966939,
+    "recall_weighted": 0.9710743801652892,
+    "f1_macro": 0.9753949976289934,
+    "f1_weighted": 0.9710706375114476,
+    "roc_auc_weighted": 0.996952054596603,
+    "confusion_matrix": [
+      [
+        35,
+        1,
+        0,
+        0
+      ],
+      [
+        0,
+        96,
+        0,
+        1
+      ],
+      [
+        0,
+        5,
+        68,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        36
+      ]
+    ],
+    "classes": [
+      "AI_ASSISTED",
+      "NORMAL",
+      "NORMAL_WITH_REFERENCE",
+      "SUSPICIOUS"
+    ],
+    "classification_report": "                       precision    recall  f1-score   support\n\n          AI_ASSISTED       1.00      0.97      0.99        36\n               NORMAL       0.94      0.99      0.96        97\nNORMAL_WITH_REFERENCE       1.00      0.93      0.96        73\n           SUSPICIOUS       0.97      1.00      0.99        36\n\n             accuracy                           0.97       242\n            macro avg       0.98      0.97      0.98       242\n         weighted avg       0.97      0.97      0.97       242\n"
+  },
+  "split_sizes": {
+    "train": 716,
+    "validation": 242,
+    "test": 242
+  },
+  "dataset_sha256": "10199909ecbf2272bb884512c2040c5f04626666660a55c04cb862f848063b39",
+  "split_strategy": "student_grouped",
+  "probabilities_calibrated": false
 }

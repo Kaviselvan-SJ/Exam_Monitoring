@@ -57,10 +57,8 @@ class BehavioralInferenceEngine:
             Dictionary containing prediction analysis results.
         """
         if isinstance(session_features, dict):
-            session_id = session_features.get("session_id", "UNKNOWN_SESSION")
             df = pd.DataFrame([session_features])
         elif isinstance(session_features, pd.DataFrame):
-            session_id = session_features.iloc[0].get("session_id", "UNKNOWN_SESSION") if "session_id" in session_features.columns else "UNKNOWN_SESSION"
             df = session_features.copy()
         else:
             raise ValueError("session_features must be a dictionary or pandas DataFrame")
@@ -68,12 +66,11 @@ class BehavioralInferenceEngine:
         if len(df) != 1:
             raise ValueError("Inference requires exactly one session row")
 
-        # Ensure all required features exist (fill missing with 0.0)
-        for col in self.feature_names:
-            if col not in df.columns:
-                df[col] = 0.0
-
-        X_input = df[self.feature_names]
+        session_id = df.iloc[0].get("session_id", "UNKNOWN_SESSION")
+        if not set(self.feature_names).intersection(df.columns):
+            raise ValueError("No recognized behavioral features were supplied")
+        # Legacy feature exports can omit newer counters. Match training's missing-value policy.
+        X_input = df.reindex(columns=self.feature_names).fillna(0.0)
         X_scaled = pd.DataFrame(self.scaler.transform(X_input), columns=self.feature_names)
 
         # 1. Supervised Model Prediction
@@ -105,6 +102,20 @@ class BehavioralInferenceEngine:
         }
 
 
+def load_session_row(data_path, session_id=None):
+    """Resolve one feature record without accidentally scoring a different session."""
+    rows = pd.read_csv(data_path, dtype={"session_id": str})
+    if session_id is not None:
+        if "session_id" not in rows:
+            raise ValueError("The CSV has no session_id column")
+        rows = rows[rows["session_id"] == session_id]
+        if len(rows) != 1:
+            raise ValueError("Expected exactly one matching session")
+    if rows.empty:
+        raise ValueError("The CSV contains no sessions")
+    return rows.iloc[0].to_dict()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Academic Integrity Session Inference Engine")
     parser.add_argument(
@@ -120,21 +131,14 @@ if __name__ == "__main__":
         help="Optional session_id to run test inference on",
     )
 
+    parser.add_argument("--model-dir", default="ml/models", help="Directory containing the trained artifacts")
     args = parser.parse_args()
 
-    engine = BehavioralInferenceEngine(model_dir="ml/models")
-    df_features = pd.read_csv(args.data_path)
-
-    if args.session_id and "session_id" in df_features.columns:
-        match = df_features[df_features["session_id"] == args.session_id]
-        if not match.empty:
-            sample_row = match.iloc[0].to_dict()
-        else:
-            sample_row = df_features.iloc[0].to_dict()
-    else:
-        sample_row = df_features.iloc[0].to_dict()
-
-    result = engine.predict_session(sample_row)
+    engine = BehavioralInferenceEngine(model_dir=args.model_dir)
+    try:
+        result = engine.predict_session(load_session_row(args.data_path, args.session_id))
+    except ValueError as error:
+        parser.error(str(error))
     print("\n==================================================")
     print("        INFERENCE PREDICTION RESULT")
     print("==================================================")
