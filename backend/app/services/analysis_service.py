@@ -3,6 +3,7 @@ import os
 import sys
 from typing import Any, Dict, List, Optional
 import pandas as pd
+from services.activity import activity_features
 
 # Add repository root and modules to sys.path to enable imports
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -54,7 +55,7 @@ class SessionAnalysisService:
                 logger.warning("Could not load Risk Scoring Engine: %s", e)
 
     def analyze_session_events(
-        self, session_id: str, student_id: str, raw_events: List[Dict[str, Any]]
+        self, session_id: str, student_id: str, raw_events: List[Dict[str, Any]], *, shared_ids=(), reference_code=None
     ) -> Dict[str, Any]:
         result = {
             "session_id": session_id,
@@ -67,7 +68,7 @@ class SessionAnalysisService:
             "ml_probabilities": None,
             "ml_anomaly_score": None,
             "model_version": None,
-            "analysis_version": "behavioral-v2",
+            "analysis_version": "behavioral-v3",
             "indicators": [],
             "features": {},
             "coverage": {"received": len(raw_events), "analyzed": 0},
@@ -90,6 +91,8 @@ class SessionAnalysisService:
                 return result
             references = {}
             features = extract_all_session_features(session_id, clean, references)
+            features.update(activity_features(clean.to_dict("records"), observed_ai_navigation, references,
+                                              shared_ids, reference_code))
             features.update(session_id=session_id, student_id=student_id)
             result.update(analysis_status="READY", ml_status="UNAVAILABLE", features=features,
                           explanation="Rule findings are available. The machine-learning result is unavailable.")

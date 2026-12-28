@@ -262,7 +262,7 @@ class ExamSessionService:
                                        ("MONITORING", "DEGRADED") for student in students),
                 "requires_review": sum(student.review_status in ("UNDER_REVIEW", "FLAGGED_FOR_FURTHER_REVIEW")
                                        or (student.risk_score or 0) > 0.5 for student in students),
-                "high_risk_signals": sum((student.risk_score or 0) >= 0.7 for student in students),
+                "high_risk_signals": sum((student.risk_score or 0) >= 0.65 for student in students),
             }
 
         return {

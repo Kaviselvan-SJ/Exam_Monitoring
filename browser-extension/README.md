@@ -12,7 +12,7 @@ A Manifest V3 browser extension built with **TypeScript** for capturing exam ses
   - Page contents or DOM nodes
   - Private messages
   - Arbitrary browsing outside authorized examination session
-- **Browser pairing**: Monitoring begins after the student pairs the extension with an active exam. The popup shows connection status, delivered events, and a Disconnect browser button.
+- **Browser pairing**: Monitoring begins after the student pairs the extension with an active exam. Pairing checks the current active web tab. Internal browser pages are skipped. The popup shows the roll number, exam, local end time, pending and delivered records, and heartbeat failures. After rebuilding, reload the unpacked extension in the browser extension manager and pair again to refresh exam details.
 
 ---
 

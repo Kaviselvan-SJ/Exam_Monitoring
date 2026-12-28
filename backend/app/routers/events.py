@@ -11,7 +11,8 @@ from db.session import get_db
 from models.db_models import EventDB, ExamSessionDB, StudentExamSessionDB
 from schemas.event import EventIngestRequest, EventIngestResponse
 from services.exam_session_service import ExamSessionService, as_utc, capture_upload_token
-from services.analysis_service import observed_ai_navigation
+from services.analysis_service import default_analysis_service, observed_ai_navigation
+from services.activity import LIVE_TYPES, update_live_score
 from utils.security import require_capture_upload, require_participation
 from utils.evidence import evidence_metadata
 from services.notifications import enqueue_notification
@@ -149,15 +150,14 @@ def record_event(req, db, part, *, capture_upload=False):
         source=req.source,
         data=data_obj,
     )
-    db.add(evt)
 
     part.events_count += 1
-
 
     # Trigger real-time WebSocket alert notification
     roll_no = student_obj.roll_number if student_obj else req.student_id
     student_name = student_obj.name if student_obj else "Student"
 
+    # The follow-up APPLICATION_BLOCKED outcome belongs to the original detection.
     is_blocked_app = event_type_str == "BLOCKED_APPLICATION_DETECTED"
     is_blocked_site = event_type_str in ("BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED")
     is_ai_tool = ai_navigation
@@ -170,13 +170,9 @@ def record_event(req, db, part, *, capture_upload=False):
     elif event_type_str in ("EXAM_ENDED", "STUDENT_SUBMITTED", "CLIPBOARD_PASTE", "SEARCH"):
         severity = "MEDIUM"
 
-    # Dynamically update candidate risk score on violation events
-    if is_blocked_app or is_blocked_site:
-        part.risk_score = min(1.0, (part.risk_score or 0.0) + 0.40)
-        part.risk_level = "HIGH"
-    elif is_ai_tool:
-        part.risk_score = min(1.0, (part.risk_score or 0.0) + 0.25)
-        part.risk_level = "MEDIUM" if (part.risk_score or 0.0) < 0.7 else "HIGH"
+    # Rebuild from capture order so offline delivery and duplicate receipts do not inflate risk.
+    if event_type_str != "STUDENT_SUBMITTED" and part.risk_score is None:
+        part.risk_score, part.risk_level = 0.0, "LOW"
     ws_payload = {
         "event_type": event_type_str,
         "event_id": req.event_id,
@@ -197,6 +193,10 @@ def record_event(req, db, part, *, capture_upload=False):
         enqueue_notification(db, session, ws_payload)
 
     try:
+        db.add(evt)
+        db.flush()
+        if event_type_str in LIVE_TYPES and default_analysis_service.risk_engine and observed_ai_navigation:
+            update_live_score(db, part, session, observed_ai_navigation, default_analysis_service.risk_engine, evt)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -241,6 +241,7 @@ def monitoring_context(db: Session = Depends(get_db),
     if part.submitted_at or ExamSessionService(db).calculate_session_status(exam) != "ACTIVE":
         raise HTTPException(status_code=409, detail="Exam is closed to monitoring")
     return {"session_id": exam.session_id, "student_id": part.student_id,
+            "roll_number": part.student.roll_number, "exam_name": exam.session_name,
             "capture_upload_token": capture_upload_token(part, "browser"),
             "blocked_websites": exam.blocked_websites or [], "enforcement_mode": exam.enforcement_mode,
             "exam_end_time_iso": as_utc(exam.end_time).isoformat(),

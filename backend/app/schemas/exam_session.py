@@ -79,6 +79,7 @@ class UpdateStudentReviewRequest(BaseModel):
 
 
 class RequestStudentLLMReviewRequest(BaseModel):
+    reference_code: Optional[str] = Field(None, min_length=1, max_length=2000)
     exam_question: Optional[str] = Field(None, max_length=10000, json_schema_extra={"example": "Implement a Python function to sort a list using quicksort."})
 
 

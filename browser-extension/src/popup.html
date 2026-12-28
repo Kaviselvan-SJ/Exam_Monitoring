@@ -10,8 +10,11 @@
   <body>
     <main class="popup">
       <header>
-        <h1>Exam Monitor</h1>
-        <p>Browser monitoring for your exam</p>
+        <svg width="36" height="40" viewBox="0 0 36 40" aria-hidden="true">
+          <path d="M18 2 33 8v11q0 11-15 19Q3 30 3 19V8Z" fill="#163c42" stroke="#62e4ca" stroke-width="2"/>
+          <path d="m11 19 5 5 9-10" fill="none" stroke="#85f4db" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div><h1>Exam Monitor</h1><p>Browser activity</p></div>
       </header>
 
       <section class="status" aria-label="Monitoring status" role="status">
@@ -35,15 +38,20 @@
       </form>
 
       <section class="panel" id="activeSession" aria-label="Paired exam" hidden>
+        <h2 id="examName">Exam session</h2>
         <dl>
-          <div class="identifier"><dt>Student ID</dt><dd id="studentId"></dd></div>
-          <div class="identifier"><dt>Exam session</dt><dd id="sessionId"></dd></div>
-          <div><dt>Events sent</dt><dd id="eventsCount">0</dd></div>
-          <div id="lostRow" hidden><dt>Capture failures</dt><dd id="lostEvents">0</dd></div>
+          <div><dt id="studentLabel">Roll number</dt><dd id="studentId"></dd></div>
+          <div><dt>Session</dt><dd id="sessionId"></dd></div>
+          <div><dt>Ends at</dt><dd id="endTime"></dd></div>
         </dl>
-        <button class="secondary" type="button" id="disconnectButton">Disconnect browser</button>
+        <dl class="counts">
+          <div><dt>Events sent</dt><dd id="eventsCount">0</dd></div>
+          <div><dt>Pending</dt><dd id="pendingCount">0</dd></div>
+          <div id="lostRow" hidden><dt>Lost</dt><dd id="lostEvents">0</dd></div>
+        </dl>
       </section>
       <p id="deliveryText" role="status" aria-live="polite"></p>
+      <button class="secondary" type="button" id="disconnectButton" hidden>Disconnect browser</button>
     </main>
   </body>
 </html>

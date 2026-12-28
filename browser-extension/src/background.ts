@@ -42,7 +42,7 @@ function parseTabMetadata(rawUrl: string, title?: string) {
   try {
     const parsedUrl = new URL(rawUrl);
     if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") return null;
-    const hostname = parsedUrl.hostname.toLowerCase().replace(/^www\./, '');
+    const hostname = parsedUrl.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
 
     const isAiTool = AI_TOOL_DOMAINS.some((domain) => hostname === domain || hostname.endsWith("." + domain));
 
@@ -82,12 +82,20 @@ const BROWSER_HEARTBEAT = 'exam-browser-heartbeat';
 const CAPTURE_KEY_PREFIX = 'capture-event:';
 let capture = Promise.resolve();
 let upload: Promise<void> | undefined;
+let newCapturePending = false;
 
 interface StoredCapture {
   event: TelemetryEvent;
   apiEndpoint: string;
   token: string;
   rejected?: number;
+}
+
+async function reportHeartbeat(token: string, failed: boolean) {
+  const current = await chrome.storage.local.get(['participationToken', 'heartbeatFailed']);
+  if (current.participationToken === token && current.heartbeatFailed !== failed) {
+    await chrome.storage.local.set({ heartbeatFailed: failed });
+  }
 }
 
 async function browserHeartbeat() {
@@ -113,9 +121,11 @@ async function browserHeartbeat() {
       if (participationToken === state.participationToken) {
         await chrome.storage.local.remove(['participationToken', 'monitoringActive', 'captureUploadToken']);
       }
+    } else {
+      await reportHeartbeat(state.participationToken, !response.ok);
     }
   } catch {
-    // A missed heartbeat is visible as stale browser presence on the staff roster.
+    await reportHeartbeat(state.participationToken, true);
   }
 }
 
@@ -129,8 +139,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.participationToken?.newValue) {
     chrome.alarms.create(BROWSER_HEARTBEAT, { periodInMinutes: 0.5 });
     void browserHeartbeat();
+    void captureCurrentTab();
   }
 });
+async function captureCurrentTab() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (tab?.url && tab.status === 'complete') queueTabEvent(tab);
+  } catch {
+    // No active window. The next tab event will resume capture.
+  }
+}
+
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create(BROWSER_HEARTBEAT, { periodInMinutes: 0.5 });
   void browserHeartbeat();
@@ -138,7 +158,13 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 function flushCapture() {
-  upload ??= deliverCapture().finally(() => { upload = undefined; });
+  // Events saved during an in-flight request are absent from its storage snapshot.
+  upload ??= (async () => {
+    do {
+      newCapturePending = false;
+      await deliverCapture();
+    } while (newCapturePending);
+  })().finally(() => { upload = undefined; });
   return upload;
 }
 
@@ -175,6 +201,7 @@ async function deliverCapture() {
 async function saveCapture(event: TelemetryEvent, apiEndpoint: string, token: string) {
   try {
     await chrome.storage.local.set({ [CAPTURE_KEY_PREFIX + event.event_id]: { event, apiEndpoint, token } });
+    newCapturePending = true;
     void flushCapture();
     return true;
   } catch (error) {
@@ -224,9 +251,12 @@ async function handleTabEvent(tab: chrome.tabs.Tab, observedAt = Date.now()) {
 
     // Check domain interception against blockedWebsites
     const currentDomain = parsed.domain.toLowerCase();
-    const isSiteBlocked = blockedWebsites.some((b) => currentDomain === b.trim().toLowerCase() || currentDomain.endsWith('.' + b.trim().toLowerCase()));
+    const isSiteBlocked = blockedWebsites.some(value => {
+      const domain = value.trim().toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+      return currentDomain === domain || currentDomain.endsWith('.' + domain);
+    });
 
-    if (isSiteBlocked && tab.id) {
+    if (isSiteBlocked && tab.id !== undefined) {
       const blockedEvent: TelemetryEvent = {
         event_id: generateEventId(),
         timestamp,
@@ -282,17 +312,15 @@ async function handleTabEvent(tab: chrome.tabs.Tab, observedAt = Date.now()) {
 // Tab navigation listener
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'loading') forgetNavigation(tabId);
-  if (changeInfo.status === 'complete' && tab.url) {
+  if ((changeInfo.status === 'complete' || (changeInfo.url && tab.status === 'complete')) && tab.url) {
     queueTabEvent(tab);
   }
 });
 
 // Active tab switch listener
 chrome.tabs.onActivated.addListener((activeInfo) => {
-  chrome.tabs.get(activeInfo.tabId, (tab) => {
-    if (tab && tab.status === 'complete' && tab.url) {
-      queueTabEvent(tab);
-    }
-  });
+  void chrome.tabs.get(activeInfo.tabId).then(tab => {
+    if (tab.status === 'complete' && tab.url) queueTabEvent(tab);
+  }).catch(() => { /* Tab closed before lookup. */ });
 });
 

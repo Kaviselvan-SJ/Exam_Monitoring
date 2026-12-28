@@ -20,6 +20,7 @@ from schemas.exam_session import (
 )
 from services.exam_session_service import ExamSessionService, as_utc
 from services.analysis_service import default_analysis_service
+from services.activity import exam_matches
 from services.llm_service import LLMReviewRequest, default_llm_service, serialize_review, serialize_staff_decision
 from utils.security import get_current_user, require_exam_access, visible_exams, visible_labs
 
@@ -116,7 +117,7 @@ def list_exam_sessions(
                             part.last_heartbeat >= now - timedelta(seconds=45)), 1), else_=0)).label("active_students"),
         func.sum(case((or_(part.review_status.in_(("UNDER_REVIEW", "FLAGGED_FOR_FURTHER_REVIEW")),
                            part.risk_score > 0.5), 1), else_=0)).label("requires_review"),
-        func.sum(case((part.risk_score >= 0.7, 1), else_=0)).label("high_risk_signals"),
+        func.sum(case((part.risk_score >= 0.65, 1), else_=0)).label("high_risk_signals"),
     ).where(part.exam_session_id.in_([exam.session_id for exam in exams])).group_by(part.exam_session_id)).mappings()
     counts = {row["exam_session_id"]: row for row in totals}
     return [ExamSessionResponse(**service.format_session_dict(exam, counts=counts.get(exam.session_id, {})))
@@ -185,8 +186,8 @@ def get_session_students(session_id: str, db: Session = Depends(get_db)):
             "submitted_at": p.submitted_at.isoformat() if p.submitted_at else None,
             "last_heartbeat": p.last_heartbeat.isoformat() if p.last_heartbeat else None,
             "events_count": p.events_count,
-            "risk_score": p.risk_score or 0.0,
-            "risk_level": p.risk_level or "LOW",
+            "risk_score": p.risk_score,
+            "risk_level": p.risk_level,
             "ml_predicted_label": p.ml_predicted_label,
             "review_status": p.review_status,
             "review_notes": p.review_notes,
@@ -241,8 +242,8 @@ def get_student_session_details(session_id: str, student_id: str, db: Session = 
         "capture_health": part.capture_health,
         "last_heartbeat": part.last_heartbeat.isoformat() if part.last_heartbeat else None,
         "events_count": part.events_count,
-        "risk_score": part.risk_score or 0.0,
-        "risk_level": part.risk_level or "LOW",
+        "risk_score": part.risk_score,
+        "risk_level": part.risk_level,
         "ml_predicted_label": part.ml_predicted_label,
         "review_status": part.review_status,
         "review_notes": part.review_notes,
@@ -263,7 +264,7 @@ def student_events(db: Session, part: StudentExamSessionDB, cutoff: Optional[dat
     if cutoff:
         query = query.where(EventDB.created_at <= cutoff)
     rows = db.scalars(query.order_by(EventDB.timestamp, EventDB.event_id))
-    return [serialize_event(row) for row in rows]
+    return [serialize_event(row, include_clipboard_text=part.exam_session.capture_clipboard_text) for row in rows]
 
 
 TIMELINE_CATEGORIES = {
@@ -321,7 +322,9 @@ def get_student_analysis(student_id: str, db: Session = Depends(get_db),
                          exam=Depends(require_exam_access)):
     service = ExamSessionService(db)
     part = student_participation(service, exam.session_id, student_id)
-    result = default_analysis_service.analyze_session_events(exam.session_id, part.student_id, student_events(db, part))
+    events = student_events(db, part)
+    result = default_analysis_service.analyze_session_events(
+        exam.session_id, part.student_id, events, shared_ids=exam_matches(db, exam, events))
     result["monitoring_status"] = service.monitoring_status(part, service.calculate_session_status(exam))
     return result
 
@@ -362,18 +365,32 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
     part = student_participation(service, exam.session_id, student_id)
     captured_at = datetime.now(timezone.utc)
     events = student_events(db, part, captured_at)
-    analysis = default_analysis_service.analyze_session_events(exam.session_id, part.student_id, events)
+    reference = req.reference_code if req else None
+    if reference is not None and (not exam.capture_clipboard_text or not reference.strip()):
+        raise HTTPException(status_code=422, detail="Reference matching requires clipboard excerpts and nonempty code")
+    analysis = default_analysis_service.analyze_session_events(
+        exam.session_id, part.student_id, events, shared_ids=exam_matches(db, exam, events, captured_at),
+        reference_code=reference)
+    # Strip excerpts before building any local or external review request.
+    for event in events:
+        event["data"].pop("clipboard_excerpt", None)
     if analysis["analysis_status"] != "READY":
         raise HTTPException(status_code=409, detail=analysis["explanation"])
 
     target_question = (req.exam_question or "").strip() if req else ""
     target_question = target_question or exam.exam_question
     findings = {event_id for rule in analysis["indicators"] for event_id in rule["evidence_event_ids"]}
+    priority = {event_id for rule in analysis["indicators"] if rule["type"] in (
+        "SHARED_CODE", "REFERENCE_MATCH", "CODE_COPY", "WEB_THEN_COPY", "COPY_THEN_EDIT", "SUBSTANTIAL_PASTE"
+    ) for event_id in rule["evidence_event_ids"]}
+    matches = {event_id for rule in analysis["indicators"] if rule["type"] in ("SHARED_CODE", "REFERENCE_MATCH")
+               for event_id in rule["evidence_event_ids"]}
     ordered = sorted(events, key=lambda event: (
+        event["event_id"] in matches, event["event_id"] in priority,
         event["event_id"] in findings, event["timestamp"], event["event_id"]
     ), reverse=True)
     selected = sorted(ordered[:100], key=lambda event: (event["timestamp"], event["event_id"]))
-    blocked_app_events = [e for e in selected if e["event_type"] == "BLOCKED_APPLICATION_DETECTED"]
+    blocked_app_events = [e for e in selected if e["event_type"] in ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED")]
     blocked_site_events = [e for e in selected if e["event_type"] in ("BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED")]
     review_req = LLMReviewRequest(
         session_id=exam.session_id, session_code=exam.session_code, session_name=exam.session_name,
@@ -413,6 +430,12 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
         "total_events_analyzed": analysis["total_events"], "selected_events": len(selected),
         "risk_score": analysis["risk_score"], "risk_level": analysis["risk_level"],
         "rules_triggered_count": len(analysis["indicators"]),
+        "reference_supplied": reference is not None,
+        **{key: analysis["features"].get(key, 0) for key in (
+            "copy_count", "excerpt_count", "code_copy_count", "large_copy_count", "shared_code_count",
+            "reference_match_count", "copy_then_edit_count", "web_then_copy_count", "ai_site_visit_count",
+            "search_count", "paste_count", "substantial_paste_count",
+        )},
         "blocked_application_violations": analysis["features"].get("blocked_app_count", 0),
         "blocked_website_violations": analysis["features"].get("blocked_site_count", 0),
     }

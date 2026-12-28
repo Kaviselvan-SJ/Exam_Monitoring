@@ -76,8 +76,8 @@ export interface StudentExamSession {
   };
   last_heartbeat?: string;
   events_count: number;
-  risk_score: number;
-  risk_level: RiskLevel;
+  risk_score: number | null;
+  risk_level: RiskLevel | null;
   ml_predicted_label: string;
   review_status: ReviewStatus;
   review_notes?: string;

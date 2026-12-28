@@ -226,6 +226,8 @@ export const CreateSession: React.FC = () => {
           </label>
           <p style={{ marginTop: 6, color: 'var(--text-secondary)', fontSize: '.85rem' }}>
             Students see a notice before launch. Authorized staff can view and export excerpts of up to 2,000 characters.
+            Complete code excerpts are compared within the exam and can be checked against a faculty reference.
+            Excerpts stay on the exam server during AI review.
           </p>
         </fieldset>
 

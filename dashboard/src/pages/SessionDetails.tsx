@@ -285,7 +285,7 @@ export const SessionDetails: React.FC = () => {
                 <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700 }}>CANDIDATE NAME</th>
                 <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700 }}>MONITORING STATUS</th>
                 <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700, textAlign: 'center' }}>EVENTS</th>
-                <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700, textAlign: 'center' }}>RISK SCORE</th>
+                <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700, textAlign: 'center' }} title="Activity rules only. Open Analysis for the composite score and code comparisons.">LIVE RULE SCORE</th>
                 <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700 }}>REVIEW STATUS</th>
                 <th style={{ padding: '14px 18px', color: 'var(--text-muted)', fontWeight: 700, textAlign: 'right' }}>AUDIT ACTIONS</th>
               </tr>
@@ -314,9 +314,11 @@ export const SessionDetails: React.FC = () => {
                   </td>
                   <td style={{ padding: '14px 18px', textAlign: 'center', fontWeight: 700, color: '#FFF' }}>{s.events_count}</td>
                   <td style={{ padding: '14px 18px', textAlign: 'center' }}>
-                    <span style={{ fontWeight: 800, color: s.risk_score >= 0.7 ? '#F87171' : s.risk_score >= 0.4 ? '#FBBF24' : '#34D399' }}>
-                      {(s.risk_score * 100).toFixed(0)}%
-                    </span>
+                    {s.risk_score == null ? <span>No evidence</span> : (
+                      <span style={{ fontWeight: 800, color: s.risk_score >= 0.65 ? '#F87171' : s.risk_score >= 0.4 ? '#FBBF24' : '#34D399' }}>
+                        {Math.round(s.risk_score * 100)}% · {s.risk_level}
+                      </span>
+                    )}
                   </td>
                   <td style={{ padding: '14px 18px' }}>
                     <span style={{ fontSize: '0.75rem', fontWeight: 700, color: s.review_status === 'REVIEWED' ? '#34D399' : '#FBBF24' }}>

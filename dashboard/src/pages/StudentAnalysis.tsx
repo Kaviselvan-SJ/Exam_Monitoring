@@ -66,9 +66,11 @@ export const StudentAnalysis = () => {
             </section>
             <section>
               <h2>Model prediction</h2>
+              <p>The composite score includes behavioral rules, code comparisons and the model prediction.
+                The roster shows live activity rules only. Neither score is a probability of cheating.</p>
               {analysis.ml_status === 'AVAILABLE' ? <>
                 <p>Predicted pattern: <strong>{analysis.ml_predicted_label}</strong></p>
-                <p>Composite risk score: {analysis.risk_score?.toFixed(2)} / {analysis.risk_level}</p>
+                <p>Composite risk score {analysis.risk_score == null ? 'unavailable' : Math.round(analysis.risk_score * 100) + '%'} / {analysis.risk_level}</p>
                 <p>Anomaly score: {analysis.ml_anomaly_score?.toFixed(3)}</p>
                 <h3>Uncalibrated class probabilities</h3>
                 <ul style={{ paddingLeft: 20 }}>

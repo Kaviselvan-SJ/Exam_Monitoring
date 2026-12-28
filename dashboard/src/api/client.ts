@@ -116,9 +116,9 @@ export const fetchStudentLLMReview = async (sessionId: string, studentId: string
   }
 };
 
-export const requestStudentLLMReview = async (sessionId: string, studentId: string, examQuestion?: string): Promise<LLMReviewResult | null> => {
+export const requestStudentLLMReview = async (sessionId: string, studentId: string, examQuestion?: string, referenceCode?: string): Promise<LLMReviewResult | null> => {
   try {
-    const payload = examQuestion ? { exam_question: examQuestion } : {};
+    const payload = { exam_question: examQuestion, reference_code: referenceCode };
     const response = await api.post<LLMReviewResult>(`/exam-sessions/${sessionId}/students/${studentId}/llm-review`, payload, { timeout: 20000 });
     return response.data;
   } catch (error) {

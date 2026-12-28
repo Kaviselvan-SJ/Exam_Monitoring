@@ -8,7 +8,15 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { width: 342px; max-width: 100vw; margin: 0; }
+html, body { width: 368px; min-width: 368px; margin: 0; }
+header { display: flex; align-items: center; gap: 12px; padding-block: 3px; }
+h2 { font-size: 1.08rem; margin: 0; overflow-wrap: anywhere; }
+.popup > *, input, details { min-width: 0; }
+#deliveryText { margin: 0; line-height: 1.45; color: #b2bed3; font-size: .92rem; }
+#deliveryText:empty { display: none; }
+.status:has([data-active="true"]) { background: #11332f; border-color: #26564e; color: #8cefd9; }
+.status:has([data-warning="true"]) { background: #392818; border-color: #755128; color: #ffce85; }
+.status .status-dot[data-warning="true"] { background: #ffce85; }
 .popup { padding: 18px; display: grid; gap: 12px; }
 header h1 { margin: 0; font-size: 1.4rem; line-height: 1.25; }
 header p { margin: 3px 0 0; color: #b2bed3; }
@@ -32,9 +40,13 @@ button:disabled { opacity: .65; cursor: wait; }
 :is(input, button, summary):focus-visible { outline: 2px solid #a9c6ff; outline-offset: 2px; }
 .error { padding: 9px 11px; margin: 0; color: #ffcfcc; border-color: #99565b; overflow-wrap: anywhere; }
 dl { margin: 0 0 3px; }
-dl > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; padding: 6px 0; }
+dl > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px; padding: 6px 0; }
 dl > div + div { border-top: 1px solid #35445e; }
-dl > .identifier { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-.identifier dd { font-family: ui-monospace, Consolas, monospace; font-size: .875rem; }
 dt { color: #b2bed3; }
-dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; text-align: right; }
+#sessionId { font: 600 .92rem ui-monospace, Consolas, monospace; }
+.counts { display: flex; gap: 6px; margin: 0; }
+.counts > div { flex: 1; display: flex; flex-direction: column-reverse; gap: 3px; background: #101a2a;
+  border: none; border-radius: 7px; padding: 9px; text-align: center; font-size: .85rem; }
+.counts dd { font-size: 1.3rem; text-align: center; }
+#lostRow dd { color: #ffce85; }

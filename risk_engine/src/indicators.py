@@ -103,5 +103,19 @@ def extract_behavioral_indicators(
             )
         )
 
+    # These describe observations only. A file change cannot establish what was pasted.
+    for key, severity, description in [
+        ("code_copy", SeverityLevel.MEDIUM, "Clipboard changes containing code-like text"),
+        ("large_copy", SeverityLevel.LOW, "Other text clipboard changes of at least 120 characters"),
+        ("web_then_copy", SeverityLevel.HIGH, "Search or AI navigation followed within 60s by code-like or large clipboard text"),
+        ("copy_then_edit", SeverityLevel.MEDIUM, "Code-like or large clipboard changes followed within 30s by a workspace file change"),
+        ("substantial_paste", SeverityLevel.MEDIUM, "Paste events within 30s of a code-like or large clipboard change"),
+        ("shared_code", SeverityLevel.HIGH, "Complete code excerpts matching another student's clipboard in this exam"),
+        ("reference_match", SeverityLevel.HIGH, "Complete clipboard excerpts matching the faculty reference code"),
+    ]:
+        count = int(get_val(key + "_count"))
+        if count:
+            indicators.append(Indicator(type=key.upper(), severity=severity, description=f"{description}: {count}."))
+
     return indicators
 

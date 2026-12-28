@@ -87,6 +87,8 @@ class RiskScoringEngine:
         if has_critical_violation:
             composite_score = max(composite_score, 0.75)
 
+        # Keep observed activity visible even when the trained model lacks these features.
+        composite_score = max(composite_score, float(features.get("rule_score", 0.0)))
         final_risk_score = round(float(max(0.0, min(1.0, composite_score))), 2)
 
         # 5. Determine Risk Level Category

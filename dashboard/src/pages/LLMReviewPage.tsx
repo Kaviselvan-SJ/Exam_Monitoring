@@ -37,6 +37,7 @@ export const LLMReviewPage: React.FC = () => {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [review, setReview] = useState<LLMReviewResult | null>(null);
   const [customQuestion, setCustomQuestion] = useState<string>('');
+  const [referenceCode, setReferenceCode] = useState('');
   const [isEditingQuestion, setIsEditingQuestion] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [initializing, setInitializing] = useState(true);
@@ -69,6 +70,7 @@ export const LLMReviewPage: React.FC = () => {
   };
 
   useEffect(() => {
+    setReferenceCode('');
     void loadData().finally(() => setInitializing(false));
   }, [sessionId, studentId]);
 
@@ -78,9 +80,10 @@ export const LLMReviewPage: React.FC = () => {
     setSuccessMsg(null);
     setReviewError(null);
     const qToSend = customQuestion.trim() || undefined;
-    const res = await requestStudentLLMReview(sessionId, studentId, qToSend);
+    const res = await requestStudentLLMReview(sessionId, studentId, qToSend, referenceCode.trim() || undefined);
     if (res) {
       setReview(res);
+      setReferenceCode('');
       setHistory(await fetchReviewHistory(sessionId, studentId));
       setReviewError(null);
     } else {
@@ -247,6 +250,21 @@ export const LLMReviewPage: React.FC = () => {
         )}
       </div>
 
+      {session?.capture_clipboard_text ? (
+        <details className="glass-card" style={{ padding: 16 }}>
+          <summary style={{ cursor: 'pointer', fontWeight: 650 }}>Compare with reference code (optional)</summary>
+          <p style={{ marginBlock: 10 }}>Complete code excerpts are automatically checked against other students in this exam.
+            Add a solution here to check for an exact clipboard match when you generate the next assessment.
+            The exam server ignores line endings and outer whitespace. It discards the reference after comparison.</p>
+          <textarea rows={5} aria-label="Reference code" maxLength={2000} spellCheck={false}
+            placeholder="Paste reference code here (up to 2,000 characters)" value={referenceCode}
+            onChange={event => setReferenceCode(event.target.value)}
+            style={{ width: '100%', fontFamily: 'monospace', padding: 12, background: '#101827', color: '#eef4ff' }} />
+        </details>
+      ) : (
+        <p>Clipboard text capture was off for this exam. Only metadata and timing can be reviewed.</p>
+      )}
+
       {/* Main Review Presentation */}
       {loading ? (
         <div className="glass-card" style={{ padding: '60px', textAlign: 'center', color: 'var(--text-muted)' }}>
@@ -289,6 +307,21 @@ export const LLMReviewPage: React.FC = () => {
             </div>
           )}
 
+          {review.evidence_summary?.copy_count != null && (
+            <section className="glass-card" style={{ padding: 18, lineHeight: 1.7 }}>
+              <h2>Clipboard and browser evidence</h2>
+              <p>{review.evidence_summary.copy_count} clipboard changes · {review.evidence_summary.excerpt_count} text excerpts · {review.evidence_summary.code_copy_count} code-like excerpts</p>
+              <p>{review.evidence_summary.search_count} searches · {review.evidence_summary.ai_site_visit_count} AI site visits · {review.evidence_summary.web_then_copy_count} followed by clipboard activity</p>
+              <p>{review.evidence_summary.copy_then_edit_count} substantial clipboard changes followed by a file change within 30 seconds</p>
+              {review.evidence_summary.excerpt_count > 0 && (
+                <p><strong>{review.evidence_summary.shared_code_count} exact code matches with another student</strong></p>
+              )}
+              {review.evidence_summary.reference_supplied && (
+                <p><strong>{review.evidence_summary.reference_match_count} exact matches with the faculty reference</strong></p>
+              )}
+              <p>Matches compare complete excerpts only. Check the submitted work and permitted starter code.</p>
+            </section>
+          )}
           <section aria-label="Assessment provenance">
             <h2>Assessment provenance</h2>
             <p>Question used: {review.exam_question ?? "No question supplied"}</p>
@@ -519,6 +552,7 @@ export const LLMReviewPage: React.FC = () => {
                     const selected = await fetchStudentLLMReview(sessionId, studentId, item.review_id);
                     if (selected) {
                       setReview(selected);
+                      setReferenceCode('');
                       setCustomQuestion(selected.exam_question ?? session?.exam_question ?? '');
                       setReviewError(null);
                     }

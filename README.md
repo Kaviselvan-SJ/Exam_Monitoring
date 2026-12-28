@@ -128,13 +128,21 @@ Keep database credentials and signing secrets on the backend. After editing Vite
 - The paired extension records domains, page titles, supported search queries, AI tool visits, and restricted-site events. Use a dedicated browser profile for testing.
 - Both clients queue events locally during interruptions and retry delivery. The API uses event IDs to deduplicate retries. External AI review requires explicit backend configuration.
 
+## Reviewing code and live scores
+
+- The roster displays **No evidence** until behavioral events arrive. A measured zero means no live rule contributed. Live rules use search frequency, recognized AI navigation, blocked incidents, and clipboard activity. Repeated detections for one process incident count once. A category has diminishing returns. The percentages are review priorities, not calibrated probabilities.
+- A text change of at least 120 characters or a code-like excerpt can be correlated with a preceding search or AI visit within 60 seconds and a following workspace change within 30 seconds. The Windows client observes clipboard changes and file metadata. It cannot establish that a paste occurred or read submitted code.
+- To check exact matches, enable **Show copied text in staff evidence** when creating the exam. Analysis, reports and newly generated reviews compare complete code-like excerpts of at least 32 characters across distinct students in that exam. In the review page, **Compare with reference code** also accepts a faculty solution up to 2,000 characters. Use the separate reference field, since the exam question may be sent to an external provider.
+- Matching normalizes line endings and trims outer whitespace. Truncated and credential-redacted excerpts are excluded. The reference is used only for the requested revision and is neither saved nor sent to Gemini. External review receives counts, rule findings and selected event metadata. Staff should verify the corresponding timeline, allowed templates and actual submission. Common starter code can match.
+- Open **Assessment provenance** to distinguish a local rules review from Gemini. Generate a new assessment to include newly uploaded evidence. Historic revisions remain unchanged.
+
 ## Machine learning model
 
 The API uses a **100-tree Random Forest** to classify session patterns as `NORMAL`, `NORMAL_WITH_REFERENCE`, `SUSPICIOUS`, or `AI_ASSISTED`. Each tree votes through its class probabilities, which the forest averages. The same saved model and feature values give the same prediction. Random sampling happens during training with a fixed seed.
 
 The six inputs are window switch count, search count, distinct domain count, recognized AI site visit count, clipboard change count, and mean time from a preceding search to a clipboard change. These are behavioral signals. A visit to an AI site alone cannot establish how a student used it. The model excludes student IDs, session IDs, clipboard text, and search text.
 
-The dashboard combines a classifier component (50%), an Isolation Forest anomaly score (25%), and behavioral rules (25%). A blocked application or website incident sets a minimum composite score of 0.75. Class probabilities are uncalibrated. Review the timeline and capture gaps before interpreting a score, particularly for short sessions.
+The dashboard combines a classifier component (50%), an Isolation Forest anomaly score (25%), and behavioral rules (25%). The activity rule score is a floor for the composite. An exact match sets a minimum of 0.70 and a blocked application or website incident sets a minimum of 0.75. Class probabilities are uncalibrated. Review the timeline and capture gaps before interpreting a score, particularly for short sessions.
 
 ### Synthetic benchmark
 

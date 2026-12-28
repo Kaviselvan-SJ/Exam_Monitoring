@@ -1,7 +1,7 @@
 const DEFAULT_POPUP_API_ENDPOINT = 'http://127.0.0.1:8000/api/v1/events';
 const connectionKeys = [
   'monitoringActive', 'participationToken', 'studentId', 'sessionId', 'apiEndpoint',
-  'eventsCount', 'lostEvents', 'scheduledStop',
+  'eventsCount', 'lostEvents', 'scheduledStop', 'heartbeatFailed',
 ];
 
 const form = document.querySelector<HTMLFormElement>('#pairForm')!;
@@ -24,7 +24,8 @@ function showError(message = '') {
 
 async function refreshConnection() {
   const state = await chrome.storage.local.get(null);
-  const records = Object.entries(state).filter(([key]) => key.startsWith('capture-event:'));
+  const records = Object.entries(state).filter(([key, record]) => key.startsWith('capture-event:')
+    && record.event.session_id === state.sessionId && record.event.student_id === state.studentId);
   const rejected = records.filter(([, record]) => record.rejected).length;
   const expired = state.monitoringActive && Date.now() >= state.scheduledStop;
   const active = Boolean(state.monitoringActive && state.participationToken && !expired);
@@ -32,13 +33,22 @@ async function refreshConnection() {
   if (active && Number.isFinite(state.scheduledStop)) {
     expirationTimer = window.setTimeout(updateConnection, Math.min(state.scheduledStop - Date.now(), 2_147_483_647));
   }
-  statusText.textContent = active ? 'Monitoring active' : expired ? 'Monitoring ended' : 'Browser not paired';
+  const warning = active && (state.heartbeatFailed || rejected || state.lostEvents);
+  statusDot.dataset.warning = String(Boolean(warning));
+  statusText.textContent = warning ? (state.heartbeatFailed ? 'Server unreachable - retrying' : 'Capture needs attention')
+    : active ? 'Monitoring active' : expired ? 'Monitoring ended' : 'Browser not paired';
   statusDot.dataset.active = String(active);
   form.hidden = active;
+  disconnectButton.hidden = !active;
   activeSession.hidden = !active;
   if (!endpoint.value) endpoint.value = state.apiEndpoint || DEFAULT_POPUP_API_ENDPOINT;
 
-  document.getElementById('studentId')!.textContent = state.studentId || '';
+  document.getElementById('examName')!.textContent = state.examName || 'Exam session';
+  document.getElementById('studentLabel')!.textContent = state.rollNumber ? 'Roll number' : 'Student ID';
+  document.getElementById('studentId')!.textContent = state.rollNumber || state.studentId || '';
+  document.getElementById('endTime')!.textContent = state.scheduledStop
+    ? new Date(state.scheduledStop).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Unavailable';
+  document.getElementById('pendingCount')!.textContent = String(records.length - rejected);
   document.getElementById('sessionId')!.textContent = state.sessionId || '';
   document.getElementById('eventsCount')!.textContent = String(state.eventsCount || 0);
   document.getElementById('lostEvents')!.textContent = String(state.lostEvents || 0);
@@ -46,7 +56,8 @@ async function refreshConnection() {
   document.getElementById('deliveryText')!.textContent = rejected
     ? `${rejected} saved records need staff attention. ${records.length - rejected} awaiting delivery.`
     : records.length ? `${records.length} saved on this PC and awaiting the exam server.`
-      : 'No browser records waiting to sync.';
+      : !active ? '' : state.heartbeatFailed ? 'Monitoring continues locally. Check your network connection.'
+        : state.eventsCount ? 'All browser events synced.' : 'Waiting for the first web page. Internal browser pages are skipped.';
 }
 
 function updateConnection() {
@@ -105,7 +116,8 @@ form.addEventListener('submit', async event => {
     await chrome.storage.local.set({
       monitoringActive: true, participationToken: token, apiEndpoint: url.href,
       captureUploadToken: context.capture_upload_token, clockOffset: Date.parse(context.server_time_iso) - pairedAt,
-      studentId: context.student_id, sessionId: context.session_id,
+      studentId: context.student_id, sessionId: context.session_id, heartbeatFailed: false,
+      rollNumber: context.roll_number || '', examName: context.exam_name || '',
       blockedWebsites: context.blocked_websites, enforcementMode: context.enforcement_mode,
       eventsCount: 0, lostEvents: 0, scheduledStop: pairedAt + remaining,
     });

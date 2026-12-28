@@ -35,7 +35,7 @@ function workerFixture(mode: string, scheduledStop = Date.now() + 60_000, storag
         },
       },
       tabs: { onRemoved: listeners, onUpdated: listeners, onActivated: listeners, update,
-        get: async () => tab },
+        query: async () => [tab], get: async () => tab },
     },
   });
   runInContext(worker, context);
@@ -87,4 +87,39 @@ test('does not capture a navigation after the scheduled cutoff', async () => {
   const { context, tab, fetch } = workerFixture('ALERT_ONLY', Date.now() - 1);
   await runInContext('handleTabEvent', context)(tab);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test('pairing captures the current tab and skips duplicate completion events', async () => {
+  const { context, tab, fetch } = workerFixture('ALERT_ONLY');
+  tab.url = 'https://chatgpt.com/';
+  await runInContext('captureCurrentTab()', context);
+  await runInContext('capture', context);
+  await runInContext('handleTabEvent', context)(tab);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(fetch.mock.calls[0][1].body).event_type).toBe('AI_TOOL_INTERACTION');
+});
+
+test('a heartbeat failure is visible until connectivity returns', async () => {
+  const { context, fetch, state } = workerFixture('ALERT_ONLY');
+  fetch.mockRejectedValueOnce(new Error('offline'));
+  await runInContext('browserHeartbeat()', context);
+  expect(state.heartbeatFailed).toBe(true);
+  await runInContext('browserHeartbeat()', context);
+  expect(state.heartbeatFailed).toBe(false);
+});
+
+test('drains events saved while the previous upload is awaiting a receipt', async () => {
+  const { context, state, fetch } = workerFixture('ALERT_ONLY');
+  const save = runInContext('saveCapture', context);
+  const record = { session_id: 'exam', student_id: 'student', event_id: 'first' };
+  let acknowledge!: (response: object) => void;
+  const first = new Promise(resolve => { acknowledge = resolve; });
+  const response = (event_id: string) => ({ ok: true, status: 201, json: async () => ({ event_id, status: 'success' }) });
+  fetch.mockReturnValueOnce(first).mockResolvedValueOnce(response('second'));
+  await save(record, state.apiEndpoint, 'upload');
+  await save({ ...record, event_id: 'second' }, state.apiEndpoint, 'upload');
+  acknowledge(response('first'));
+  await runInContext('flushCapture()', context);
+  expect(state.eventsCount).toBe(2);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
