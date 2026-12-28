@@ -1,15 +1,54 @@
 import json
 import logging
 import os
+import random
 import time
 import urllib.request
 import urllib.error
+from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
 GEMINI_TIMEOUT_SECONDS = 60
+GEMINI_MAX_RETRIES = 2
+
+
+def _retry_delay(retry_after, retry_index):
+    """Respect Retry-After (seconds or HTTP date) and stagger simultaneous reviews."""
+    minimum = 0
+    if retry_after:
+        try:
+            minimum = int(retry_after)
+        except ValueError:
+            try:
+                minimum = parsedate_to_datetime(retry_after).timestamp() - time.time()
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+    return max(2 ** retry_index, minimum) + random.uniform(0, 0.5)
+
+
+def _open_gemini(request):
+    """Retry explicit service-unavailable responses within one review's time budget."""
+    deadline = time.monotonic() + GEMINI_TIMEOUT_SECONDS
+    timeout = GEMINI_TIMEOUT_SECONDS
+    for attempt in range(GEMINI_MAX_RETRIES + 1):
+        try:
+            return urllib.request.urlopen(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code != 503 or attempt == GEMINI_MAX_RETRIES:
+                raise
+            delay = _retry_delay((error.headers or {}).get("Retry-After"), attempt)
+            if time.monotonic() + delay >= deadline:
+                raise
+            logger.warning("Gemini HTTP 503. Retry %d of %d in %.1fs.",
+                           attempt + 1, GEMINI_MAX_RETRIES, delay)
+            time.sleep(delay)
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise
 
 
 class GeminiConfigurationError(ValueError):
@@ -21,6 +60,8 @@ def fallback_reason(error):
     if isinstance(error, GeminiConfigurationError):
         return "GEMINI_MODEL is missing or invalid."
     if isinstance(error, urllib.error.HTTPError):
+        if error.code == 503:
+            return "Gemini was temporarily unavailable (HTTP 503). Try generating a new assessment later."
         return f"Gemini returned HTTP {error.code}."
     if isinstance(error, urllib.error.URLError):
         error = error.reason
@@ -197,7 +238,7 @@ Return a valid JSON object matching this schema:
         }
         data = json.dumps(payload).encode("utf-8")
         req_obj = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST")
-        with urllib.request.urlopen(req_obj, timeout=GEMINI_TIMEOUT_SECONDS) as resp:
+        with _open_gemini(req_obj) as resp:
             resp_data = json.loads(resp.read().decode("utf-8"))
             text = resp_data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(text)

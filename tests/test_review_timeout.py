@@ -82,3 +82,82 @@ def test_timed_out_revision_retains_reason_after_success(online_client, configur
     assert second["provenance"]["fallback_reason"] is None
     archived = online_client.get(url, headers=owner, params={"review_id": first["review_id"]}).json()
     assert archived["provenance"] == first["provenance"]
+
+
+@pytest.fixture
+def gemini_outage(monkeypatch):
+    from types import SimpleNamespace
+
+    elapsed = []
+    calls = []
+    responses = []
+
+    def send(request, timeout):
+        calls.append((request.data, timeout))
+        response = responses.pop(0)
+        if isinstance(response, HTTPError):
+            raise response
+        body = {"candidates": [{"content": {"parts": [{"text": json.dumps(response)}]}}]}
+        return io.BytesIO(json.dumps(body).encode())
+
+    clock = SimpleNamespace(monotonic=lambda: sum(elapsed), sleep=elapsed.append, time=lambda: 0)
+    monkeypatch.setattr("services.llm_service.time", clock)
+    monkeypatch.setattr("services.llm_service.random.uniform", lambda low, high: 0.25)
+    monkeypatch.setattr("services.llm_service.urllib.request.urlopen", send)
+    return calls, elapsed, responses
+
+
+def test_retry_recovers_with_same_prompt_and_remaining_budget(configured, gemini_outage):
+    calls, waits, responses = gemini_outage
+    responses.extend([
+        HTTPError("private", 503, "busy", {}, None),
+        HTTPError("private", 503, "busy", {}, None),
+        {"assessment": "Recovered"},
+    ])
+    review = default_llm_service.generate_review(configured)
+    assert review.provider == "gemini" and review.assessment == "Recovered"
+    assert review.fallback_reason is None
+    assert waits == [1.25, 2.25]
+    assert [timeout for _, timeout in calls] == [60, 58.75, 56.5]
+    assert len({payload for payload, _ in calls}) == 1
+
+
+@pytest.mark.parametrize("after", ["6", "Thu, 01 Jan 1970 00:00:06 GMT"])
+def test_retry_respects_server_delay(configured, gemini_outage, after):
+    calls, waits, responses = gemini_outage
+    responses.extend([HTTPError("private", 503, "busy", {"Retry-After": after}, None),
+                      {"assessment": "Recovered"}])
+    assert default_llm_service.generate_review(configured).provider == "gemini"
+    assert waits == [6.25]
+    assert calls[1][1] == 53.75
+
+
+@pytest.mark.parametrize(("code", "after", "attempts"), [
+    (503, "invalid", 3), (503, "120", 1), (403, "1", 1), (429, "1", 1),
+])
+def test_retry_stops_and_preserves_safe_fallback(configured, gemini_outage, code, after, attempts, caplog):
+    calls, waits, responses = gemini_outage
+    responses.extend(HTTPError("private", code, "private", {"Retry-After": after}, None) for _ in range(4))
+    review = default_llm_service.generate_review(configured)
+    assert len(calls) == attempts and len(waits) == attempts - 1
+    assert review.provider == "local_rules" and f"HTTP {code}" in review.fallback_reason
+    assert "private" not in review.model_dump_json() + caplog.text
+
+
+def test_retries_create_one_revision_per_request(online_client, configured, gemini_outage):
+    from test_activity_review import recorder
+
+    owner = staff_headers(online_client)
+    exam = create_exam(online_client, owner)
+    route, send = recorder(online_client, exam, join_student(online_client, exam, uuid4().hex))
+    send(0, "WINDOW_ACTIVE", "window_monitor", process_name="editor.exe")
+    calls, _, responses = gemini_outage
+    responses.extend(HTTPError("private", 503, "busy", {}, None) for _ in range(4))
+    responses.append({"assessment": "Recovered"})
+    first = online_client.post(route + "/llm-review", headers=owner).json()
+    assert len(calls) == 3 and first["provenance"]["provider"] == "local_rules"
+    assert "HTTP 503" in first["provenance"]["fallback_reason"]
+    second = online_client.post(route + "/llm-review", headers=owner).json()
+    assert len(calls) == 5 and second["provenance"]["provider"] == "gemini"
+    history = online_client.get(route + "/review-history", headers=owner).json()
+    assert [row["review_id"] for row in history["reviews"]] == [second["review_id"], first["review_id"]]

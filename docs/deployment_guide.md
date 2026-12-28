@@ -157,10 +157,14 @@ that was recorded at the time.
 For external review, configure `GEMINI_MODEL` alongside the existing opt-in
 and API credential. A missing or failed provider configuration uses the
 local evidence assessment. New revisions show the reason under Assessment
-provenance. The Gemini network timeout is 60 seconds. The dashboard waits
-90 seconds for analysis, generation and storage. A failed call is not
-automatically retried. Generate a new assessment to try again after checking
-the provider status. The displayed class probabilities remain uncalibrated.
+provenance. The dashboard waits 90 seconds for analysis, generation and
+storage. On HTTP 503 the backend retries the same Gemini request up to
+twice, waiting about one second and then two seconds, or longer if the
+provider requests it. Retries share the original 60-second network budget.
+Other failures go directly to local rules. One request creates one review
+revision, even when retried. If a 503 persists, wait for service recovery
+and generate a new assessment. The displayed class probabilities remain
+uncalibrated.
 
 Before replacing model artifacts, run training on approved data with
 separate validation and held-out evidence. Keep the resulting reports with
