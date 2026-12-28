@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import settings
 from db.session import SessionLocal, engine
-from models.db_models import Institution, LEGACY_INSTITUTION, StaffUser
+from models.db_models import Institution, LEGACY_INSTITUTION, StaffUser, Student
 from routers import health, sessions, events, auth, reports, exam_sessions, websocket, admin, labs
 from utils.security import hash_password
 
@@ -62,6 +62,40 @@ def _bootstrap_default_admin() -> None:
         logger.info("Bootstrapped default ADMIN account: %s", email)
 
 
+# Demo accounts only. Remove this bootstrap before running real exams.
+DEMO_STUDENTS = {
+    "DEMO001": ("Jan", "pbkdf2:sha256:100000$b4573f81d56d5a5c17ed495a5d976b78$4554114414ffb43df62aff8bddef6f72d292f80c13f077281c6a8092b6af8295"),
+    "DEMO002": ("Kavi", "pbkdf2:sha256:100000$a5be9c49d6112aab03d7a9641670e7a9$bf06f5108c2ce4bdd8d77e4711487a46810d9a0528ae13ef46f6935fd60c6ec2"),
+    "DEMO003": ("Kani", "pbkdf2:sha256:100000$b897a546a5b0cf79cb3e3dc5fb0a6473$7c51efba4c05c9f5ebdeddcec8da98355a16d8c766b642d5e01ba761c4e27a05"),
+    "DEMO004": ("Kabil", "pbkdf2:sha256:100000$e4ebabdacfeb51c2fd96b7a391ae6ae5$4433dea1493b64df05e3061458957056463705f371a08d959150784c0e0bba44"),
+    "DEMO005": ("Arun", "pbkdf2:sha256:100000$81ec2597744ced1e9a699f257e833a5f$72b5984bdf3675fd04fd52551da7db1853eba289dcbb97f9cb65292784cc396b"),
+}
+
+
+def _bootstrap_demo_students() -> None:
+    """Create missing demo accounts without resetting existing credentials."""
+    institution = LEGACY_INSTITUTION
+    with SessionLocal() as db:
+        if not db.get(Institution, institution):
+            logger.warning("Skipping demo students because the institution does not exist")
+            return
+        for roll, (name, password_hash) in DEMO_STUDENTS.items():
+            query = select(Student.student_id).filter_by(institution_id=institution, roll_number=roll)
+            if db.scalar(query) is not None:
+                logger.info("Skipping existing student %s", roll)
+                continue
+            try:
+                with db.begin_nested():
+                    db.add(Student(student_id=uuid4().hex, institution_id=institution,
+                                   roll_number=roll, name=name, hashed_password=password_hash))
+            except IntegrityError:
+                # Another worker may have inserted this roll during startup.
+                if db.scalar(query) is None:
+                    raise
+        db.commit()
+        logger.info("Demo student provisioning completed for %s", institution)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if len(settings.SECRET_KEY) < 32:
@@ -72,6 +106,7 @@ async def lifespan(app: FastAPI):
         if "student_exam_sessions" not in inspect(connection).get_table_names():
             raise RuntimeError("Online exam schema is missing")
     _bootstrap_default_admin()
+    _bootstrap_demo_students()
     logger.info("FastAPI Backend started successfully [Data Dir: %s]", settings.DATA_DIR)
     yield
     logger.info("FastAPI Backend shutting down cleanly.")
