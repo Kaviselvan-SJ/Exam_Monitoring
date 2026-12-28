@@ -405,7 +405,17 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
         file_events=[e for e in selected if e["event_type"].startswith("FILE")],
         blocked_app_events=blocked_app_events, blocked_site_events=blocked_site_events,
     )
+    # Release the read transaction during the network call. Keep coverage tied to
+    # the snapshot and recheck exam access and participation before saving.
+    status_at_capture = service.monitoring_status(part, service.calculate_session_status(exam))
+    health_at_capture = part.capture_health
+    participation_id = part.id
+    db.rollback()
     res = default_llm_service.generate_review(review_req)
+    exam = require_exam_access(review_req.session_id, db, current_user)
+    part = student_participation(service, exam.session_id, student_id)
+    if part.id != participation_id:
+        raise HTTPException(status_code=409, detail="Participation changed during assessment")
     by_id = {event["event_id"]: event for event in selected}
     references = []
     for citation in res.relevant_events:
@@ -422,8 +432,8 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
         "snapshot_at": captured_at.isoformat(), "snapshot_event_ids": [event["event_id"] for event in events],
         "selected_event_ids": list(by_id), "total_events": len(events), "selected_events": len(selected),
         "analysis_version": analysis["analysis_version"], "prediction_model_version": analysis["model_version"],
-        "monitoring_status": service.monitoring_status(part, service.calculate_session_status(exam)),
-        "capture_health": part.capture_health,
+        "monitoring_status": status_at_capture, "capture_health": health_at_capture,
+        "fallback_reason": res.fallback_reason,
         "confidence_kind": "provider_reported_uncalibrated" if res.confidence is not None else None,
     }
     evidence_summary = {

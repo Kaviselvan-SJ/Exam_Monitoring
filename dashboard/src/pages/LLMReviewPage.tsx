@@ -87,7 +87,7 @@ export const LLMReviewPage: React.FC = () => {
       setHistory(await fetchReviewHistory(sessionId, studentId));
       setReviewError(null);
     } else {
-      setReviewError("Assessment could not be generated. Check evidence coverage and try again.");
+      setReviewError("The assessment could not be confirmed. Refresh the review history before trying again.");
     }
     setLoading(false);
   };
@@ -175,7 +175,7 @@ export const LLMReviewPage: React.FC = () => {
           disabled={loading || updating}
           style={{ background: '#395bad', display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px' }}
         >
-          <Sparkles size={16} /> {loading ? 'Analyzing Telemetry Evidence...' : 'Generate AI Assessment'}
+          <Sparkles size={16} /> {loading ? 'Analyzing Telemetry Evidence...' : 'Generate assessment'}
         </button>
       </div>
 
@@ -271,7 +271,7 @@ export const LLMReviewPage: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
             <Activity size={32} color="#8B5CF6" className="animate-spin" />
             <div style={{ fontSize: '1rem', color: '#F8FAFC', fontWeight: 600 }}>Analyzing student telemetry timeline...</div>
-            <div style={{ fontSize: '0.85rem' }}>Uses selected observations, rule findings and available model results.</div>
+            <div style={{ fontSize: '0.85rem' }}>External review can take a minute. Keep this page open while the assessment is saved.</div>
           </div>
         </div>
       ) : review ? (
@@ -328,6 +328,11 @@ export const LLMReviewPage: React.FC = () => {
             {review.provenance ? (
               <>
                 <p>{review.provenance.provider} / {review.provenance.model}</p>
+                {review.provenance.fallback_reason && (
+                  <p role="status" style={{ color: '#FBBF24' }}>
+                    Local rules generated this assessment. {review.provenance.fallback_reason}
+                  </p>
+                )}
                 <p>Requested by {review.provenance.requester_id} / {new Date(review.provenance.snapshot_at).toLocaleString()}</p>
                 <p>Selected {review.provenance.selected_events} of {review.provenance.total_events} recorded events.</p>
               </>
@@ -447,7 +452,7 @@ export const LLMReviewPage: React.FC = () => {
         </div>
       ) : (
         <div className="glass-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
-          Click <strong style={{ color: '#FFF' }}>"Generate AI Assessment"</strong> above to request an evidence-backed secondary review for candidate {student?.name || studentId}.
+          Click <strong style={{ color: '#FFF' }}>"Generate assessment"</strong> above to request an evidence-backed secondary review for candidate {student?.name || studentId}.
         </div>
       )}
 

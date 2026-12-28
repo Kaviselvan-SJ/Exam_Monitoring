@@ -147,6 +147,7 @@ export interface StudentAnalysisResult {
 export interface ReviewProvenance {
   requester_id: string;
   provider: string;
+  fallback_reason?: string | null;
   model: string;
   snapshot_at: string;
   selected_events: number;
