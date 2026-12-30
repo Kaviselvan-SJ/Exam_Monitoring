@@ -11,7 +11,7 @@
 html, body { width: 368px; min-width: 368px; margin: 0; }
 header { display: flex; align-items: center; gap: 12px; padding-block: 3px; }
 h2 { font-size: 1.08rem; margin: 0; overflow-wrap: anywhere; }
-.popup > *, input, details { min-width: 0; }
+.popup > *, input { min-width: 0; }
 #deliveryText { margin: 0; line-height: 1.45; color: #b2bed3; font-size: .92rem; }
 #deliveryText:empty { display: none; }
 .status:has([data-active="true"]) { background: #11332f; border-color: #26564e; color: #8cefd9; }
@@ -29,15 +29,15 @@ header p { margin: 3px 0 0; color: #b2bed3; }
 label { display: block; font-weight: 650; }
 input, button { font: inherit; min-height: 38px; width: 100%; border-radius: 6px; }
 input { padding: 7px 9px; border: 1px solid #526681; background: #101a2a; color: inherit; }
-details { padding: 2px 0; font-size: .9rem; color: #c8d7f3; }
-summary { cursor: pointer; width: fit-content; padding-block: 5px; }
-details label { margin: 7px 0 4px; }
+
+
+
 button { border: 1px solid transparent; padding: 8px 10px; background: #a9c6ff; color: #15233d; font-weight: 700; cursor: pointer; }
 button:hover { background: #c0d6ff; }
 button.secondary { background: transparent; border-color: #627696; color: #e2ecff; }
 button.secondary:hover { background: #263753; }
 button:disabled { opacity: .65; cursor: wait; }
-:is(input, button, summary):focus-visible { outline: 2px solid #a9c6ff; outline-offset: 2px; }
+:is(input, button):focus-visible { outline: 2px solid #a9c6ff; outline-offset: 2px; }
 .error { padding: 9px 11px; margin: 0; color: #ffcfcc; border-color: #99565b; overflow-wrap: anywhere; }
 dl { margin: 0 0 3px; }
 dl > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 8px; padding: 6px 0; }

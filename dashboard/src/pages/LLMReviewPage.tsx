@@ -108,6 +108,8 @@ export const LLMReviewPage: React.FC = () => {
   };
 
   const assignedQuestion = customQuestion || review?.exam_question || session?.exam_question;
+  const comparisons: Array<{ ids: string[], finding: string, source: string }> =
+    review?.evidence_summary?.code_comparisons ?? [];
 
   if (initializing) return <p role="status">Loading the student assessment…</p>;
   if (!session || !student) return (
@@ -236,7 +238,7 @@ export const LLMReviewPage: React.FC = () => {
               }}
             />
             <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              This question supplies context for the next assessment revision.
+              The next assessment checks recorded code against this question. It cannot run the code or verify a submission.
             </p>
           </div>
         ) : assignedQuestion ? (
@@ -276,6 +278,33 @@ export const LLMReviewPage: React.FC = () => {
         </div>
       ) : review ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {review.evidence_summary?.review_summary && (
+            <section className="glass-card" style={{ padding: 20, lineHeight: 1.65 }}>
+              <strong style={{ color: '#a5b4fc' }}>{review.evidence_summary.review_summary.priority}</strong>
+              <h2>{review.evidence_summary.review_summary.headline}</h2>
+              <p>{review.evidence_summary.review_summary.reason}</p>
+              <p>{review.evidence_summary.review_summary.action}</p>
+            </section>
+          )}
+          {comparisons.length > 0 && (
+            <section className="glass-card" style={{ padding: 20, lineHeight: 1.6 }}>
+              <h2>Copied code and possible sources</h2>
+              <p>Showing {comparisons.length} of {review.evidence_summary?.code_comparison_count} comparisons.
+                Check the exam rules and submitted work before deciding whether a source was permitted.</p>
+              {comparisons.map(item => (
+                <article key={item.ids[0]} style={{ borderTop: '1px solid #374151', marginTop: 12, paddingTop: 12 }}>
+                  <strong>{item.finding}</strong>
+                  <p>{item.source}</p>
+                  {item.ids.map((id, index) => (
+                    <Link key={id} style={{ color: '#b8caff', marginRight: 16 }}
+                      to={`/sessions/${sessionId}/students/${studentId}/timeline?event=${encodeURIComponent(id)}`}>
+                      {index === 0 ? 'View clipboard event' : `Related event ${index}`}
+                    </Link>
+                  ))}
+                </article>
+              ))}
+            </section>
+          )}
           {/* Key Metrics / Evidence Summary Bar */}
           {review.evidence_summary && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '14px' }}>
@@ -286,7 +315,7 @@ export const LLMReviewPage: React.FC = () => {
                 </div>
               </div>
               <div className="glass-card" style={{ padding: '16px' }}>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Restricted App Detections</span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Restricted App Incidents</span>
                 <div style={{ fontSize: '1.4rem', fontWeight: 800, color: (review.evidence_summary.blocked_application_violations || 0) > 0 ? '#EF4444' : '#10B981', marginTop: '4px' }}>
                   {review.evidence_summary.blocked_application_violations ?? 0}
                 </div>

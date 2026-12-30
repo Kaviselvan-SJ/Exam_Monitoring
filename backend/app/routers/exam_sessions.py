@@ -21,6 +21,7 @@ from schemas.exam_session import (
 from services.exam_session_service import ExamSessionService, as_utc
 from services.analysis_service import default_analysis_service
 from services.activity import exam_matches
+from services.code_review import review_copies
 from services.llm_service import LLMReviewRequest, default_llm_service, serialize_review, serialize_staff_decision
 from utils.security import get_current_user, require_exam_access, visible_exams, visible_labs
 
@@ -368,17 +369,20 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
     reference = req.reference_code if req else None
     if reference is not None and (not exam.capture_clipboard_text or not reference.strip()):
         raise HTTPException(status_code=422, detail="Reference matching requires clipboard excerpts and nonempty code")
+    target_question = ((req.exam_question or "").strip() if req else "") or exam.exam_question
+    shared_ids = exam_matches(db, exam, events, captured_at)
     analysis = default_analysis_service.analyze_session_events(
-        exam.session_id, part.student_id, events, shared_ids=exam_matches(db, exam, events, captured_at),
-        reference_code=reference)
+        exam.session_id, part.student_id, events, shared_ids=shared_ids, reference_code=reference)
+    comparisons = review_copies(events, target_question, exam.blocked_applications, reference, shared_ids)
     # Strip excerpts before building any local or external review request.
     for event in events:
         event["data"].pop("clipboard_excerpt", None)
     if analysis["analysis_status"] != "READY":
         raise HTTPException(status_code=409, detail=analysis["explanation"])
 
-    target_question = (req.exam_question or "").strip() if req else ""
-    target_question = target_question or exam.exam_question
+    # Keep the copy and its context together even in long sessions.
+    examples = comparisons[:5]
+    context_ids = {identifier for item in examples for identifier in item["ids"]}
     findings = {event_id for rule in analysis["indicators"] for event_id in rule["evidence_event_ids"]}
     priority = {event_id for rule in analysis["indicators"] if rule["type"] in (
         "SHARED_CODE", "REFERENCE_MATCH", "CODE_COPY", "WEB_THEN_COPY", "COPY_THEN_EDIT", "SUBSTANTIAL_PASTE"
@@ -386,7 +390,7 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
     matches = {event_id for rule in analysis["indicators"] if rule["type"] in ("SHARED_CODE", "REFERENCE_MATCH")
                for event_id in rule["evidence_event_ids"]}
     ordered = sorted(events, key=lambda event: (
-        event["event_id"] in matches, event["event_id"] in priority,
+        event["event_id"] in context_ids, event["event_id"] in matches, event["event_id"] in priority,
         event["event_id"] in findings, event["timestamp"], event["event_id"]
     ), reverse=True)
     selected = sorted(ordered[:100], key=lambda event: (event["timestamp"], event["event_id"]))
@@ -398,6 +402,8 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
         student_name=part.student.name, risk_score=analysis["risk_score"], risk_level=analysis["risk_level"],
         ml_predicted_label=analysis["ml_predicted_label"], indicators=analysis["indicators"],
         features=analysis["features"], timeline_summary=selected,
+        code_comparisons=[{key: value for key, value in item.items() if key != "source"} for item in examples],
+        review_summary=analysis["review_summary"], ml_is_anomaly=analysis["ml_is_anomaly"],
         application_events=[e for e in selected if e["event_type"].startswith(("PROCESS", "WINDOW"))],
         browser_events=[e for e in selected if e["source"] == "browser_extension"
                         or e["event_type"] in ("DOMAIN_VISIT", "AI_TOOL_INTERACTION", "SEARCH", "SEARCH_QUERY")],
@@ -412,6 +418,16 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
     participation_id = part.id
     db.rollback()
     res = default_llm_service.generate_review(review_req)
+    if examples:
+        best = examples[0]
+        res.assessment = f"{best['finding']} {best['source']} " + res.assessment
+        if best["rank"] >= 2 and best["restricted"] and best["owner_recorded"]:
+            res.potential_concerns.insert(0, "Potential policy violation. A restricted app owned the clipboard "
+                                            "when a possible answer was recorded.")
+        res.recommended_action = ("Check the cited source against allowed resources and compare the excerpt "
+                                  "with the submitted work. " + res.recommended_action)
+        res.limitations.append("A clipboard owner may be an intermediary. Nearby windows and sites do not "
+                               "prove origin. Static comparison cannot verify correctness or unauthorized use.")
     exam = require_exam_access(review_req.session_id, db, current_user)
     part = student_participation(service, exam.session_id, student_id)
     if part.id != participation_id:
@@ -439,8 +455,11 @@ def request_student_llm_review(student_id: str, req: Optional[RequestStudentLLMR
     evidence_summary = {
         "total_events_analyzed": analysis["total_events"], "selected_events": len(selected),
         "risk_score": analysis["risk_score"], "risk_level": analysis["risk_level"],
+        "review_summary": analysis["review_summary"],
         "rules_triggered_count": len(analysis["indicators"]),
         "reference_supplied": reference is not None,
+        "code_comparison_count": len(comparisons),
+        "code_comparisons": examples,
         **{key: analysis["features"].get(key, 0) for key in (
             "copy_count", "excerpt_count", "code_copy_count", "large_copy_count", "shared_code_count",
             "reference_match_count", "copy_then_edit_count", "web_then_copy_count", "ai_site_visit_count",

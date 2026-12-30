@@ -1,6 +1,16 @@
 """Validate online API destinations before sending credentials or evidence."""
+import os
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
+
+
+DEFAULT_API_URL = "https://exam-monitoring-api.onrender.com/api/v1"
+
+
+def student_api_url() -> str:
+    """Allow managed installations to override the hosted exam server."""
+    url = os.environ.get("BACKEND_URL", "").strip().rstrip("/") or DEFAULT_API_URL
+    return url.removesuffix("/events")
 
 
 class RejectRedirects(HTTPRedirectHandler):

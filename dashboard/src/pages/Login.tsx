@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ShieldCheck } from 'lucide-react';
-import { staffLogin } from '../api/client';
+import { staffLogin, type StaffSession } from '../api/client';
 import './Login.css';
 
-export function Login({ admin, onSignIn }: { admin: boolean; onSignIn: (token: string) => void }) {
+export function Login({ admin, onSignIn }: { admin: boolean; onSignIn: (session: StaffSession) => void }) {
   const navigate = useNavigate();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -22,7 +22,7 @@ export function Login({ admin, onSignIn }: { admin: boolean; onSignIn: (token: s
       setLoading(false);
       return;
     }
-    onSignIn(result.token);
+    onSignIn(result);
     navigate(admin ? '/admin' : '/dashboard', { replace: true });
   }
 

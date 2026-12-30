@@ -4,6 +4,7 @@ import sys
 from typing import Any, Dict, List, Optional
 import pandas as pd
 from services.activity import activity_features
+from services.assessment import summarize_assessment
 
 # Add repository root and modules to sys.path to enable imports
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -68,7 +69,11 @@ class SessionAnalysisService:
             "ml_probabilities": None,
             "ml_anomaly_score": None,
             "model_version": None,
-            "analysis_version": "behavioral-v3",
+            "analysis_version": "behavioral-v4",
+            "review_summary": None,
+            "ml_anomaly_threshold": None,
+            "ml_is_anomaly": None,
+            "score_components": None,
             "indicators": [],
             "features": {},
             "coverage": {"received": len(raw_events), "analyzed": 0},
@@ -86,7 +91,9 @@ class SessionAnalysisService:
         try:
             clean = clean_events_dataframe(pd.DataFrame(behavior))
             count = len(clean)
-            result.update(total_events=count, coverage={"received": len(raw_events), "analyzed": count})
+            result.update(total_events=count, coverage={"received": len(raw_events), "analyzed": count,
+                                                 "lifecycle": len(raw_events) - len(behavior),
+                                                 "excluded": len(behavior) - count})
             if not count:
                 return result
             references = {}
@@ -107,7 +114,7 @@ class SessionAnalysisService:
                 features=features,
                 ml_predicted_label=prediction["predicted_label"] if prediction else "UNKNOWN",
                 ml_probabilities=prediction["probabilities"] if prediction else None,
-                anomaly_risk_score=prediction["anomaly_risk_score"] if prediction else 0,
+                anomaly_risk_score=prediction["anomaly_excess"] if prediction else 0,
             )
             result["indicators"] = [
                 {**indicator.model_dump(mode="json"),
@@ -119,9 +126,14 @@ class SessionAnalysisService:
                     ml_status="AVAILABLE", risk_score=score.risk_score, risk_level=score.risk_level.value,
                     ml_predicted_label=prediction["predicted_label"], ml_probabilities=prediction["probabilities"],
                     ml_anomaly_score=prediction["anomaly_risk_score"],
-                    anomaly_method="isolation_forest_inverted_sample_score_v1",
+                    ml_anomaly_threshold=prediction["anomaly_threshold"],
+                    ml_is_anomaly=prediction["is_anomaly"],
+                    score_components=score.score_components,
+                    anomaly_method="isolation_forest_fitted_offset_v2",
                     model_version=self.inference_engine.model_version, explanation=score.explanation,
                 )
+            result["review_summary"] = summarize_assessment(result)
+            result["explanation"] = " ".join(result["review_summary"][key] for key in ("headline", "reason", "action"))
             return result
         except Exception:
             logger.exception("Analysis pipeline failed for session %s", session_id)

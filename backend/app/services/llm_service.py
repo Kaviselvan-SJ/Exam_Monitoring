@@ -85,12 +85,15 @@ class LLMReviewRequest(BaseModel):
     risk_score: Optional[float] = None
     risk_level: Optional[str] = None
     ml_predicted_label: Optional[str] = None
+    review_summary: Optional[Dict[str, Any]] = None
+    ml_is_anomaly: Optional[bool] = None
     indicators: List[Dict[str, Any]] = Field(default_factory=list)
     features: Dict[str, Any] = Field(default_factory=dict)
     timeline_summary: List[Dict[str, Any]] = Field(default_factory=list)
     application_events: List[Dict[str, Any]] = Field(default_factory=list)
     browser_events: List[Dict[str, Any]] = Field(default_factory=list)
     clipboard_events: List[Dict[str, Any]] = Field(default_factory=list)
+    code_comparisons: List[Dict[str, Any]] = Field(default_factory=list)
     file_events: List[Dict[str, Any]] = Field(default_factory=list)
     blocked_app_events: List[Dict[str, Any]] = Field(default_factory=list)
     blocked_site_events: List[Dict[str, Any]] = Field(default_factory=list)
@@ -110,7 +113,7 @@ class LLMReviewResponse(BaseModel):
     requires_staff_review: bool = True
     confidence: Optional[float] = Field(default=None, ge=0, le=1)
     provider: str = "local_rules"
-    model: str = "evidence-review-v3"
+    model: str = "evidence-review-v4"
     fallback_reason: Optional[str] = None
     uncertainty: str = ""
     recommended_action: str = ""
@@ -136,6 +139,12 @@ class LLMDecisionSupportService:
         # Each event appears once, with rule names alongside the matching evidence.
         timeline = self.provider_events(req.timeline_summary)
         by_id = {event["event_id"]: event for event in timeline}
+        for item in req.code_comparisons:
+            copy_id = item["ids"][0]
+            if copy_id in by_id:
+                by_id[copy_id]["local_comparison"] = {
+                    key: item[key] for key in ("finding", "operations", "context", "owner_recorded", "restricted")
+                }
         rules = []
         for rule in req.indicators:
             rules.append({key: rule.get(key) for key in ("type", "severity", "description")})
@@ -157,8 +166,12 @@ RULE ENGINE RESULTS:
 FULL SESSION COUNTS:
 {json.dumps(counts)}
 
-ML RISK RESULT:
-Score: {req.risk_score if req.risk_score is not None else "unavailable"} ({req.risk_level}) | Predicted Pattern: {req.ml_predicted_label}
+FACULTY REVIEW PRIORITY:
+{json.dumps(req.review_summary)}
+Anomaly above fitted threshold: {req.ml_is_anomaly}
+The classifier's top pattern ({req.ml_predicted_label}) uses only six activity features.
+It cannot assess restricted processes or code contents. It cannot override direct observations.
+A process detection may be automatic. Do not infer a deliberate launch or successful use.
 
 TASK:
 Analyze whether the observed behavioral evidence is consistent with the expected activity for completing the provided examination question.
@@ -171,6 +184,11 @@ Identify:
 5. Missing evidence / limitations
 6. A concise secondary assessment for staff review
 
+Explain whether each local_comparison suggests a solution to the question or is inconclusive.
+Only derived operations are available. Do not claim to have read or executed code.
+Context is the clipboard owner if owner_recorded, otherwise only a recent foreground app.
+Consider whether the source is restricted. An editor can contain the student's own work.
+Explain which permission or submission evidence faculty should verify.
 Address clipboard code, exact matches, searches, AI navigation and file timing even without a blocked event.
 A clipboard change is not a paste. A file event gives no file contents. An exact match refers only to
 complete clipboard excerpts compared locally after line ending and outer whitespace normalization.
@@ -265,7 +283,7 @@ Return a valid JSON object matching this schema:
         f = req.features
         summary = (
             f"{f.get('copy_count', 0)} clipboard changes, {f.get('search_count', 0)} searches, "
-            f"{f.get('ai_site_visit_count', 0)} AI site visits and {f.get('context_switch_count', 0)} window switches."
+            f"{f.get('ai_site_visit_count', 0)} AI site visits and {f.get('app_switch_count', 0)} application changes."
         )
         if req.indicators:
             assessment = f"Review {len(req.indicators)} rule findings alongside the student's work."
@@ -302,12 +320,14 @@ Return a valid JSON object matching this schema:
         review.limitations.append("Faculty must verify the evidence and make the final decision.")
         findings = sorted(req.indicators, key=lambda rule: rule["type"] not in ("SHARED_CODE", "REFERENCE_MATCH"))
         matches = [rule["description"] for rule in findings if rule["type"] in ("SHARED_CODE", "REFERENCE_MATCH")]
-        if matches:
+        if matches and review.provider != "local_rules":
+            review.assessment = "Exact code match flagged for faculty review. " + review.assessment
+        elif matches:
             review.assessment = ("Exact code match flagged for faculty review. Check for possible unauthorized code reuse. "
                                  + " ".join(matches)
                                  + " The source and direction of copying are unknown.")
             review.recommended_action = "Compare the cited excerpts with the submission and any permitted starter code."
-        elif f.get("code_copy_count"):
+        elif f.get("code_copy_count") and review.provider == "local_rules":
             review.assessment = (
                 f"Review possible code reuse. The clipboard contained code-like text "
                 f"on {f['code_copy_count']} occasion(s). Check the student's work and any permitted sources."
@@ -315,7 +335,18 @@ Return a valid JSON object matching this schema:
             review.recommended_action = "Open the cited clipboard events and compare them with the submitted work."
         elif review.provider == "local_rules" and findings:
             review.assessment += " " + " ".join(rule["description"] for rule in findings[:4])
+        if req.review_summary and review.provider == "local_rules":
+            # A clipboard finding must not displace a more important policy finding.
+            summary = req.review_summary
+            review.assessment = summary["headline"] + ". " + summary["reason"]
+            if f.get("code_copy_count") and not matches:
+                review.assessment += " Review possible code reuse against permitted sources."
+            review.recommended_action = summary["action"]
         citations = {}
+        for item in req.code_comparisons:
+            for index, identifier in enumerate(item["ids"]):
+                citations.setdefault(identifier, []).append(
+                    item["finding"] if index == 0 else "Nearby activity for clipboard comparison. Origin unverified.")
         for rule in findings:
             review.potential_concerns.append(rule["description"])
             for identifier in rule.get("evidence_event_ids", []):

@@ -1,0 +1,32 @@
+.evidence-analysis { display: grid; gap: 20px; max-width: 1080px; margin: auto; overflow-wrap: anywhere; }
+.evidence-analysis h1 { margin-top: 8px; font-size: 1.6rem; }
+.evidence-analysis h2 { font-size: 1.14rem; }
+.evidence-analysis p { color: #c2cee0; margin-top: 5px; line-height: 1.6; }
+.evidence-analysis p strong { color: #f0f6ff; }
+.evidence-analysis a:not(.btn-primary, .btn-secondary), .evidence-analysis summary { color: #9ecaff; }
+.evidence-analysis nav { display: flex; flex-wrap: wrap; gap: 10px; }
+.evidence-analysis .glass-card { padding: 18px 20px; }
+.evidence-summary { display: grid; grid-template-columns: minmax(0, 1fr) 190px; align-items: center; gap: 22px;
+  --signal: #9ecaff; border-left: 4px solid var(--signal); }
+.evidence-summary[data-level=high] { --signal: #ffcb79; }
+.evidence-summary .evidence-label { color: var(--signal); font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; }
+.evidence-summary h2 { font-size: 1.4rem; margin: 5px 0; }
+.evidence-score { text-align: center; border-radius: 10px; padding: 12px; background: #0c1421; color: #b6c5d9; }
+.evidence-score strong { font-size: 2.1rem; color: var(--signal); }
+.evidence-score small { display: block; line-height: 1.4; }
+.evidence-findings { display: grid; gap: 10px; padding: 0; list-style: none; margin-top: 12px; }
+.evidence-findings li div { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.evidence-findings strong::first-letter { text-transform: uppercase; }
+.evidence-findings span { color: #bad7ff; font-size: .73rem; font-weight: 700; letter-spacing: .06em; }
+.evidence-findings [data-severity=HIGH] { color: #ffb49e; }
+.evidence-findings [data-severity=MEDIUM] { color: #ffda92; }
+.evidence-findings a { display: inline-block; margin: 8px 16px 0 0; font-size: .9rem; }
+.evidence-method details { margin-top: 14px; border-top: 1px solid #334155; padding-top: 12px; }
+.evidence-method summary { cursor: pointer; font-weight: 600; }
+.evidence-method h3 { margin: 12px 0 4px; font-size: 1rem; }
+.evidence-method ul { margin: 8px 0; padding-left: 20px; }
+@media (max-width: 700px) {
+  .evidence-summary { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .evidence-analysis .glass-card { padding: 14px; }
+  .evidence-analysis nav > a { justify-content: center; flex: 1 1 auto; }
+}

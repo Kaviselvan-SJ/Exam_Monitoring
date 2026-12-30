@@ -8,8 +8,6 @@ interface TelemetryEvent {
   data: Record<string, any>;
 }
 
-const DEFAULT_BG_API_ENDPOINT = 'http://127.0.0.1:8000/api/v1/events';
-
 const AI_TOOL_DOMAINS = [
   'chatgpt.com',
   'chat.openai.com',
@@ -236,7 +234,8 @@ async function handleTabEvent(tab: chrome.tabs.Tab, observedAt = Date.now()) {
 
     const { studentId, sessionId, participationToken, captureUploadToken } = result;
     if (!studentId || !sessionId || !participationToken || !captureUploadToken || observedAt >= result.scheduledStop) return;
-    const apiEndpoint = result.apiEndpoint || DEFAULT_BG_API_ENDPOINT;
+    const apiEndpoint = result.apiEndpoint;
+    if (!apiEndpoint) return;
     const timestamp = new Date(observedAt + (result.clockOffset || 0)).toISOString();
     if (tab.id !== undefined) {
       const key = participationToken + ' ' + tab.url;

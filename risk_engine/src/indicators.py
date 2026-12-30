@@ -44,7 +44,7 @@ def extract_behavioral_indicators(
             Indicator(
                 type="RAPID_COPY_PASTE",
                 severity=SeverityLevel.HIGH,
-                description=f"Detected {int(rapid_cp)} rapid copy-to-paste actions (< 3s gap).",
+                description=f"Detected {int(rapid_cp)} paste events within 3 seconds of a clipboard change.",
             )
         )
 
@@ -71,13 +71,13 @@ def extract_behavioral_indicators(
         )
 
     # 5. High Context Switching (MEDIUM)
-    context_switches = get_val("context_switch_count", 0)
+    context_switches = get_val("peak_app_switch_count", 0)
     if context_switches >= config.context_switch_threshold:
         indicators.append(
             Indicator(
                 type="HIGH_CONTEXT_SWITCHING",
                 severity=SeverityLevel.MEDIUM,
-                description=f"Recorded {int(context_switches)} window focus switches across applications.",
+                description=f"Peak of {int(context_switches)} changes between applications within 60 seconds.",
             )
         )
 
@@ -88,7 +88,11 @@ def extract_behavioral_indicators(
             Indicator(
                 type="BLOCKED_APPLICATION_DETECTED",
                 severity=SeverityLevel.HIGH,
-                description=f"Attempted to launch prohibited application(s) during exam ({int(blocked_app_count)} instance(s)).",
+                description=(
+                    f"Restricted process observations: {int(get_val('blocked_process_count', blocked_app_count))}. "
+                    f"Grouped incidents: {int(blocked_app_count)}. Detections of the same app within "
+                    "30 seconds count once. Background processes may start automatically."
+                ),
             )
         )
 
@@ -99,7 +103,7 @@ def extract_behavioral_indicators(
             Indicator(
                 type="BLOCKED_WEBSITE_ACCESS",
                 severity=SeverityLevel.HIGH,
-                description=f"Attempted access to restricted domain(s) during active exam ({int(blocked_site_count)} instance(s)).",
+                description=f"Restricted website navigation events: {int(blocked_site_count)}. Page access is unconfirmed.",
             )
         )
 

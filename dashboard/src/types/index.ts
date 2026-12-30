@@ -129,7 +129,23 @@ export interface TelemetryEvent {
   created_at?: string;
 }
 
+export interface ReviewSummary {
+  headline: string;
+  reason: string;
+  action: string;
+  priority: string;
+  score: number;
+  rules_only: boolean;
+}
+
 export interface StudentAnalysisResult {
+  review_summary?: ReviewSummary | null;
+  ml_anomaly_threshold?: number | null;
+  ml_is_anomaly?: boolean | null;
+  score_components?: {
+    classifier: number; anomaly: number; indicators: number; weighted: number; rule_floor: number;
+  } | null;
+  features?: Record<string, number | string>;
   analysis_status: 'READY' | 'NO_EVIDENCE' | 'UNAVAILABLE';
   ml_status: 'AVAILABLE' | 'UNAVAILABLE' | 'NOT_RUN';
   risk_score: number | null;
@@ -139,7 +155,7 @@ export interface StudentAnalysisResult {
   ml_anomaly_score: number | null;
   model_version: string | null;
   monitoring_status: StudentMonitoringStatus;
-  coverage: { received: number; analyzed: number };
+  coverage: { received: number; analyzed: number; lifecycle?: number; excluded?: number };
   indicators: { type: string; severity: string; description: string; evidence_event_ids: string[] }[];
   explanation: string;
 }

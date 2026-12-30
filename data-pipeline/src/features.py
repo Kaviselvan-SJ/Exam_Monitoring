@@ -1,5 +1,6 @@
 import math
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from collections import deque
 from typing import Any, Dict, List, Optional
 import pandas as pd
 
@@ -21,6 +22,46 @@ def retain_reference(references, rule, *rows):
     if references is not None:
         event_ids = references.setdefault(rule, set())
         event_ids.update(row.get("event_id") for row in rows if isinstance(row.get("event_id"), str))
+
+
+def application_name(data):
+    name = data.get("process_name") or data.get("application") or data.get("app_name")
+    if not isinstance(name, str):
+        return ""
+    name = name.replace("\\", "/").rsplit("/", 1)[-1].strip().casefold()
+    return "" if name == "unknown" else name
+
+
+def process_key(data):
+    name = application_name(data)
+    pid = data.get("pid")
+    if name and type(pid) is int and pid > 0:
+        return name, pid
+    return None
+
+
+class BlockedAppGroups:
+    """Count observations, not inferred launches. Input is one student's ordered timeline."""
+
+    def __init__(self):
+        self.seen = set()
+        self.starts = {}
+        self.observations = 0
+        self.groups = 0
+
+    def observe(self, when, data):
+        incident = data.get("incident_id")
+        if isinstance(incident, str) and incident:
+            if incident in self.seen:
+                return
+            self.seen.add(incident)
+        self.observations += 1
+        name = application_name(data)
+        if name and name in self.starts and (when - self.starts[name]).total_seconds() < 30:
+            return
+        if name:
+            self.starts[name] = when
+        self.groups += 1
 
 
 def extract_application_features(session_df: pd.DataFrame, references=None) -> Dict[str, Any]:
@@ -45,40 +86,66 @@ def extract_application_features(session_df: pd.DataFrame, references=None) -> D
             if proc:
                 unique_apps.add(str(proc).lower())
 
-    # Count window context switches
-    context_switches = 0
-    prev_window = None
-    prev_row = None
+    # Preserve the exact training feature. Changing editor titles alone is not
+    # evidence of switching applications, so use process transitions for the rule.
+    context_switches = app_switches = peak = 0
+    prev_window = prev_row = prev_app = None
+    recent = deque()
+    peak_end = None
+    switches = []
+    foreground = {}
     for _, row in window_events.iterrows():
         data = row.get("data", {})
         curr_window = data.get("window_title") or data.get("process_name")
         if prev_window is not None and curr_window != prev_window:
             context_switches += 1
-            retain_reference(references, "HIGH_CONTEXT_SWITCHING", prev_row, row)
         prev_window = curr_window
-        prev_row = row
+        app = application_name(data)
+        key = process_key(data)
+        if key:
+            foreground.setdefault(key, []).append(row)
+        if app and prev_app and app != prev_app:
+            app_switches += 1
+            when = row["timestamp_dt"]
+            switches.append((when, prev_row, row))
+            recent.append(when)
+            while (when - recent[0]).total_seconds() >= 60:
+                recent.popleft()
+            if len(recent) > peak:
+                peak = len(recent)
+                peak_end = len(switches)
+        prev_app, prev_row = app, row
+    if peak:
+        for _, before, after in switches[peak_end - peak:peak_end]:
+            retain_reference(references, "HIGH_CONTEXT_SWITCHING", before, after)
 
-    # Count blocked application attempts
-    blocked_apps = 0
-    counted_incidents = set()
+    blocked = BlockedAppGroups()
+    foreground_matches = set()
     for _, row in session_df.iterrows():
-        evt_type = str(row.get("event_type", ""))
-        data = row.get("data", {})
-        if isinstance(data, dict) and evt_type in ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED"):
-            incident_id = data.get("incident_id")
-            if isinstance(incident_id, str) and incident_id:
-                if incident_id in counted_incidents:
-                    continue
-                counted_incidents.add(incident_id)
-            blocked_apps += 1
+        if row.get("event_type") in ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED"):
+            data = row.get("data", {})
+            when = row["timestamp_dt"]
+            blocked.observe(when, data)
             retain_reference(references, "BLOCKED_APPLICATION_DETECTED", row)
+            # Require name, PID and temporal proximity. A name alone can refer to a different process.
+            key = process_key(data)
+            if key in foreground and key not in foreground_matches:
+                rows = foreground[key]
+                index = bisect_left(rows, when - pd.Timedelta(seconds=30), key=lambda item: item["timestamp_dt"])
+                if index < len(rows) and rows[index]["timestamp_dt"] <= when + pd.Timedelta(seconds=30):
+                    foreground_matches.add(key)
+                    retain_reference(references, "BLOCKED_APPLICATION_DETECTED", rows[index])
 
     return {
         "process_start_count": len(process_starts),
         "process_stop_count": len(process_stops),
         "unique_app_count": len(unique_apps),
         "context_switch_count": context_switches,
-        "blocked_app_count": blocked_apps,
+        "app_switch_count": app_switches,
+        "peak_app_switch_count": peak,
+        "blocked_app_count": blocked.groups,
+        "blocked_process_count": blocked.observations,
+        "blocked_foreground_count": len(foreground_matches),
     }
 
 
@@ -272,21 +339,24 @@ def extract_sequence_features(session_df: pd.DataFrame, references=None) -> Dict
                 paste_to_mod_gaps.append(gap)
     paste_to_mod_time = float(pd.Series(paste_to_mod_gaps).mean()) if paste_to_mod_gaps else 0.0
 
-    # 4. Suspicious sequence chain (search -> copy -> paste -> modify within 30s)
+    # Each edit completes at most one chain. Repeated searches, pastes or
+    # autosaves cannot multiply one sequence into all possible combinations.
     suspicious_sequences = 0
-    if not searches.empty and not copies.empty and not pastes.empty and not modifies.empty:
-        for _, search in searches.iterrows():
-            s_time = search["timestamp_dt"]
-            c_matches = copies[(copies["timestamp_dt"] >= s_time) & (copies["timestamp_dt"] <= s_time + pd.Timedelta(seconds=30))]
-            for _, copy in c_matches.iterrows():
-                c_time = copy["timestamp_dt"]
-                p_matches = pastes[(pastes["timestamp_dt"] >= c_time) & (pastes["timestamp_dt"] <= s_time + pd.Timedelta(seconds=30))]
-                for _, paste in p_matches.iterrows():
-                    p_time = paste["timestamp_dt"]
-                    m_matches = modifies[(modifies["timestamp_dt"] >= p_time) & (modifies["timestamp_dt"] <= s_time + pd.Timedelta(seconds=30))]
-                    if not m_matches.empty:
-                        suspicious_sequences += 1
-                        retain_reference(references, "SUSPICIOUS_SEQUENCE_PATTERN", search, copy, paste, m_matches.iloc[0])
+    search = copy = paste = None
+    for _, row in session_df.iterrows():
+        kind = row["event_type"]
+        if search is not None and (row["timestamp_dt"] - search["timestamp_dt"]).total_seconds() > 30:
+            search = copy = paste = None
+        if kind in ("SEARCH_QUERY", "SEARCH"):
+            search, copy, paste = row, None, None
+        elif kind == "CLIPBOARD_COPY" and search is not None:
+            copy, paste = row, None
+        elif kind == "CLIPBOARD_PASTE" and copy is not None:
+            paste = row
+        elif kind == "FILE_MODIFY" and paste is not None:
+            suspicious_sequences += 1
+            retain_reference(references, "SUSPICIOUS_SEQUENCE_PATTERN", search, copy, paste, row)
+            search = copy = paste = None
 
     return {
         "search_to_copy_time": round(search_to_copy_time, 2),

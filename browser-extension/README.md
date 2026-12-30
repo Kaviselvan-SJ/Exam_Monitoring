@@ -34,4 +34,4 @@ npm test
 2. Enable **Developer mode** toggle in the top-right corner.
 3. Click **Load unpacked**.
 4. Select the `d:\Exam_Monitoring\browser-extension` folder.
-5. Click the extension icon, paste the pairing credential from the Windows exam client, and select **Pair browser**. Open **Exam server settings** if your proctor provides a different events endpoint.
+5. Click the extension icon, paste the pairing credential from the Windows exam client, and select **Pair browser**. The extension connects automatically to the exam server specified in the manifest.

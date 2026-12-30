@@ -116,6 +116,7 @@ def test_clipboard_monitor_metadata():
     # A sequence change emits metadata by default.
     monitor._get_sequence_number = MagicMock(return_value=2)
     monitor._inspect_clipboard_metadata = MagicMock(return_value=("unicode_text", 120, "sample copied text"))
+    monitor._clipboard_owner = MagicMock(return_value="Notepad.exe")
 
     monitor.poll_once()
 
@@ -125,6 +126,7 @@ def test_clipboard_monitor_metadata():
     assert ev.data["content_type"] == "unicode_text"
     assert ev.data["content_length"] == 120
     assert "clipboard_excerpt" not in ev.data
+    monitor._clipboard_owner.assert_not_called()
     assert ev.data["sequence_number"] == 2
 
 
@@ -134,6 +136,7 @@ def test_clipboard_monitor_retries_locked_clipboard_with_text_enabled():
     monitor._get_sequence_number = MagicMock(return_value=1)
     monitor.on_start()
     monitor._get_sequence_number.return_value = 2
+    monitor._clipboard_owner = MagicMock(return_value="Notepad.exe")
     monitor._inspect_clipboard_metadata = MagicMock(side_effect=[
         None, ("unicode_text", 29, "copied\npassword=example-value"),
     ])
@@ -144,6 +147,7 @@ def test_clipboard_monitor_retries_locked_clipboard_with_text_enabled():
     event = bus.get_event(block=False)
     assert event.data["clipboard_excerpt"] == "copied\npassword=[REDACTED_CREDENTIAL]"
     assert event.data["sequence_number"] == 2
+    assert event.data["clipboard_owner"] == "Notepad.exe"
     monitor.poll_once()
     assert bus.get_event(block=False) is None
 

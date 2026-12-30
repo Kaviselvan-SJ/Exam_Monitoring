@@ -1,11 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import axios from 'axios';
 import { BrowserRouter as Router, Routes, Route, Navigate, Link, useLocation, matchPath } from 'react-router-dom';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { Login } from './pages/Login';
 import { Labs } from './pages/Labs';
-import { fetchStaffIdentity } from './api/client';
+import { fetchStaffIdentity, type StaffIdentity } from './api/client';
 import { SessionList } from './pages/SessionList';
 import { CreateSession } from './pages/CreateSession';
 import { SessionDetails } from './pages/SessionDetails';
@@ -15,62 +14,75 @@ import { LLMReviewPage } from './pages/LLMReviewPage';
 import { Reports } from './pages/Reports';
 import { AdminDashboard } from './pages/AdminDashboard';
 
+// Expiry is only a shortcut back to sign-in. Only server responses supply identity and role.
+function savedSession() {
+  const token = localStorage.getItem('staff_token');
+  if (!token) return null;
+  try {
+    const payload = token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+    const { exp } = JSON.parse(atob(payload));
+    if (Number.isFinite(exp) && exp * 1000 > Date.now()) return { token, identity: null };
+  } catch {
+    // Ignore invalid or obsolete saved sessions.
+  }
+  return null;
+}
+
 const MainLayout: React.FC = () => {
   const { pathname } = useLocation();
   const adminEntry = Boolean(matchPath('/admin', pathname));
   const staffEntry = Boolean(matchPath('/login', pathname));
-  const [identity, setIdentity] = useState<Awaited<ReturnType<typeof fetchStaffIdentity>> | null>(null);
-  const [state, setState] = useState('loading');
-  const [checkedToken, setCheckedToken] = useState<string | null>(null);
-  const [attempt, retry] = useState(0);
-  const [token, setToken] = useState(() => localStorage.getItem('staff_token'));
+  const [session, setSession] = useState<{ token: string; identity: StaffIdentity | null } | null>(savedSession);
+  const [failed, setFailed] = useState(false);
+  const token = session?.token;
+  const identity = session?.identity ?? null;
   useEffect(() => {
-    function syncToken(event: StorageEvent) {
-      if (event.storageArea === localStorage && (event.key === 'staff_token' || event.key === null)) {
-        setToken(localStorage.getItem('staff_token'));
-      }
+    function syncToken() {
+      setFailed(false);
+      setSession(savedSession());
     }
-    window.addEventListener('storage', syncToken);
-    return () => window.removeEventListener('storage', syncToken);
+    function onStorage(event: StorageEvent) {
+      if (event.storageArea === localStorage && (event.key === 'staff_token' || event.key === null)) syncToken();
+    }
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('staff-session-ended', syncToken);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('staff-session-ended', syncToken);
+    };
   }, []);
   useEffect(() => {
-    if (!token) return;
+    if (!token || identity || failed) return;
     const controller = new AbortController();
     fetchStaffIdentity(controller.signal).then(user => {
-      if (!controller.signal.aborted) { setIdentity(user); setState('ready'); setCheckedToken(token); }
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      const unauthorized = axios.isAxiosError(error) && error.response?.status === 401;
-      if (unauthorized && localStorage.getItem('staff_token') === token) {
-        localStorage.removeItem('staff_token');
-        localStorage.removeItem('staff_user');
-        setToken(null);
+      if (!controller.signal.aborted && localStorage.getItem('staff_token') === token) {
+        setSession({ token, identity: user });
       }
-      setState(unauthorized ? 'unauthorized' : 'error');
-      setCheckedToken(token);
+    }).catch(() => {
+      if (!controller.signal.aborted && localStorage.getItem('staff_token') === token) setFailed(true);
     });
     return () => controller.abort();
-  }, [token, attempt]);
-  if (!token || (checkedToken === token && state === 'unauthorized')) {
-    if (adminEntry || staffEntry) return <Login key={adminEntry ? 'admin' : 'staff'} admin={adminEntry} onSignIn={setToken} />;
-    return <Navigate to="/login" replace />;
+  }, [token, identity, failed]);
+
+  if (!identity && (adminEntry || staffEntry)) {
+    return <Login key={adminEntry ? 'admin' : 'staff'} admin={adminEntry} onSignIn={next => {
+      setFailed(false);
+      setSession(next);
+    }} />;
   }
-  if (checkedToken !== token || state === 'loading') return <main className="workspace-gate" role="status">Verifying account…</main>;
-  if (state === 'error') return <main className="workspace-gate" role="alert">
-    Account access could not be verified. <button className="btn-secondary" onClick={() => {
-      setState('loading');
-      retry(value => value + 1);
-    }}>Retry</button>
-  </main>;
+  if (!token) return <Navigate to="/login" replace />;
   const admin = identity?.role === 'ADMIN';
   if (staffEntry) return <Navigate to={admin ? '/admin' : '/dashboard'} replace />;
 
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg-main)' }}>
-      <Navbar actor={identity!} />
+    <div key={token} style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg-main)' }}>
+      <Navbar actor={identity} />
       <div className="workspace-layout">
-        <Sidebar admin={admin} onSignOut={() => setToken(null)} />
+        <Sidebar admin={admin} onSignOut={() => setSession(null)} />
         <main className="workspace-main">
+          {failed && <div className="glass-card" role="alert">
+            Account details are unavailable. <button className="btn-secondary" onClick={() => setFailed(false)}>Retry</button>
+          </div>}
           <Routes>
             <Route path="/dashboard" element={<SessionList overview />} />
             <Route path="/sessions" element={<SessionList />} />
@@ -80,7 +92,7 @@ const MainLayout: React.FC = () => {
             <Route path="/sessions/:sessionId/students/:studentId/analysis" element={<StudentAnalysis key={pathname} />} />
             <Route path="/sessions/:sessionId/students/:studentId/llm-review" element={<LLMReviewPage key={pathname} />} />
             <Route path="/reports" element={<Reports />} />
-            <Route path="/labs" element={admin ? <Labs /> : <Navigate to="/dashboard" replace />} />
+            <Route path="/labs" element={!identity ? <h1>Laboratories</h1> : admin ? <Labs /> : <Navigate to="/dashboard" replace />} />
             <Route path="/admin" element={admin ? <AdminDashboard /> : (
               <section className="glass-card workspace-gate">
                 <h1>Administrator access required</h1>

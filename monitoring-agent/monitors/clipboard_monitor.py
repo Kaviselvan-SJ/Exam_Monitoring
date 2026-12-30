@@ -2,6 +2,7 @@ import ctypes
 import logging
 import platform
 import re
+import psutil
 from typing import Optional, Tuple
 from models.event import EventType
 from monitors.base_monitor import BaseMonitor
@@ -128,6 +129,23 @@ class ClipboardMonitor(BaseMonitor):
     def is_ready(self) -> bool:
         return IS_WINDOWS and super().is_ready()
 
+    @staticmethod
+    def _clipboard_owner():
+        """The process owning the clipboard may be a manager or intermediary."""
+        if not IS_WINDOWS:
+            return None
+        try:
+            get_owner = ctypes.windll.user32.GetClipboardOwner
+            get_owner.restype = ctypes.c_void_p
+            hwnd = get_owner()
+            if hwnd:
+                pid = ctypes.c_ulong()
+                ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+                if pid.value:
+                    return psutil.Process(pid.value).name()
+        except (OSError, psutil.Error):
+            return None
+
     def poll_once(self) -> None:
         """Poll clipboard sequence number and emit CLIPBOARD_COPY event on change."""
         current_sequence = self._get_sequence_number()
@@ -141,6 +159,7 @@ class ClipboardMonitor(BaseMonitor):
             return
 
         observation = self._inspect_clipboard_metadata()
+        owner = self._clipboard_owner() if self.capture_text and observation else None
         if observation is None or self._get_sequence_number() != current_sequence:
             return
         self._last_sequence = current_sequence
@@ -153,6 +172,8 @@ class ClipboardMonitor(BaseMonitor):
         if self.capture_text and content_type in ("unicode_text", "text") and text_content:
             sanitized = sanitize_sensitive_clipboard(text_content.replace("\x00", ""))
             if sanitized:
+                if owner:
+                    evidence["clipboard_owner"] = owner
                 evidence["clipboard_excerpt"] = sanitized[:CLIPBOARD_EXCERPT_LIMIT]
                 if len(sanitized) > CLIPBOARD_EXCERPT_LIMIT:
                     evidence["text_truncated"] = True

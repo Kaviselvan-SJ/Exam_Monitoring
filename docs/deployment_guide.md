@@ -9,7 +9,7 @@ This procedure supersedes older examples that use demo accounts, automatic local
 3. From `backend`, create the first administrator with `python app/provision.py admin <email> <name>`. The password prompt does not echo. Create other staff through the admin interface.
 4. Provision a student with `python app/provision.py student <roll-number> <name>`. Use the same command to reset a legacy student's password. Assign each student with `python app/provision.py assign <exam-id-or-code> <roll-number>` before the exam. The current access model grants each exam to its creator and administrators.
 5. Serve the dashboard, API and WebSocket upgrade under the same trusted HTTPS origin. Configure the reverse proxy's forwarded scheme and restrict which proxies the backend trusts. Use HTTP only for local testing. Check `/api/v1/ready` before accepting traffic.
-6. After student sign-in, copy the browser pairing credential on the desktop readiness screen. Paste it in the extension popup with the approved HTTPS events endpoint and grant access to that host. Verify the displayed student and exam before starting monitoring. Use the managed browser profile for the entire exam. The current extension can resume an active pairing after a restart in that profile.
+6. After student sign-in, copy the browser pairing credential on the desktop readiness screen. Paste it in the extension popup and select **Pair browser**. Both clients use the hosted Render server by default. Verify the displayed student and exam before starting monitoring. Use the managed browser profile for the entire exam. The current extension can resume an active pairing after a restart in that profile.
 7. After the exam ends, use **Student record** on the roster to download the individual JSON record. It includes UTC evidence timestamps, analysis when events exist, the live rule score when available, and the staff review disposition. After exporting any needed records, use **Delete Exam Session** to remove the exam's stored evidence and participation records. The audit trail records the deletion.
 
 External review requires both `ALLOW_EXTERNAL_AI_REVIEW=true` and `GEMINI_API_KEY`. Approve the provider and the transmission of exam questions before enabling it. Previously collected clipboard text, backups, repository history, and endpoint logs require a separate approved retention decision.
@@ -254,7 +254,7 @@ dashboard build and forward `/api` requests, including WebSocket upgrades, at
 that same HTTPS origin. Ensure the dashboard proxy serves the app entry point
 for client routes such as `/sessions/<id>`. Stage all packages and builds before
 disconnecting the WAN. Set `BACKEND_URL=https://<lab-host>/api/v1` on student
-PCs, pair the extension at `https://<lab-host>/api/v1/events`, and use locally
+PCs, replace the single host_permissions entry in the lab extension manifest with https://<lab-host>/* before distribution, and use locally
 reachable exam resources. Turn off external AI review for a LAN-only deployment.
 
 Use a private VPN or authenticated remote-access gateway when staff need to

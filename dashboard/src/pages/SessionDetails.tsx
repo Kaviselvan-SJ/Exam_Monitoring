@@ -316,7 +316,7 @@ export const SessionDetails: React.FC = () => {
                   <td style={{ padding: '14px 18px', textAlign: 'center' }}>
                     {s.risk_score == null ? <span>No evidence</span> : (
                       <span style={{ fontWeight: 800, color: s.risk_score >= 0.65 ? '#F87171' : s.risk_score >= 0.4 ? '#FBBF24' : '#34D399' }}>
-                        {Math.round(s.risk_score * 100)}% · {s.risk_level}
+                        {Math.round(s.risk_score * 100)}/100 &middot; {s.risk_level === 'REVIEW' ? 'URGENT' : s.risk_level}
                       </span>
                     )}
                   </td>

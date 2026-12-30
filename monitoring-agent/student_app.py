@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 import urllib.request
-from core.online_http import open_online_request
+from core.online_http import open_online_request, student_api_url
 import urllib.error
 
 # Ensure current directory is in sys.path
@@ -84,7 +84,7 @@ def main():
     print("    ACADEMIC INTEGRITY MONITORING — STUDENT EXAMINATION CLIENT    ")
     print("==================================================================")
 
-    backend_url = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000/api/v1")
+    backend_url = student_api_url()
 
     session_id_input = input("Enter Exam Session ID / Code (e.g., Python_lab_sec2_batch1): ").strip()
     roll_number = input("Enter Candidate Roll Number (e.g., 23CSE101): ").strip()

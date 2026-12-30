@@ -58,7 +58,7 @@ def main():
         features=sample_row,
         ml_predicted_label=ml_result["predicted_label"],
         ml_probabilities=ml_result["probabilities"],
-        anomaly_risk_score=ml_result["anomaly_risk_score"],
+        anomaly_risk_score=ml_result["anomaly_excess"],
     )
 
     # 3. Output clean JSON

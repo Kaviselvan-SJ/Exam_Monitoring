@@ -9,7 +9,7 @@ const popup = ts.transpileModule(read('popup.ts'), {
   compilerOptions: { target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-async function render(state: Record<string, any>) {
+async function render(state: Record<string, any>, fetch = jest.fn()) {
   const elements: Record<string, any> = {};
   for (const match of html.matchAll(/ id="([^"]+)"/g)) {
     elements[match[1]] = { dataset: {}, addEventListener: jest.fn() };
@@ -19,7 +19,14 @@ async function render(state: Record<string, any>) {
       querySelector: (selector: string) => elements[selector.substring(1)],
       getElementById: (id: string) => elements[id],
     },
-    chrome: { storage: { local: { get: async () => state }, onChanged: { addListener: jest.fn() } } },
+    URL, AbortSignal, fetch,
+    chrome: {
+      runtime: { getManifest: () => JSON.parse(read('../manifest.json')) },
+      storage: {
+        local: { get: async () => state, set: async (values: object) => Object.assign(state, values) },
+        onChanged: { addListener: jest.fn() },
+      },
+    },
     window: { setTimeout: jest.fn() }, clearTimeout: jest.fn(),
   });
   runInContext(popup, context);
@@ -31,6 +38,26 @@ const paired = {
   participationToken: 'credential', monitoringActive: true, studentId: 'student', rollNumber: '23CSE101',
   sessionId: 'exam', examName: 'Programming Lab', eventsCount: 4, scheduledStop: Date.now() + 600000,
 };
+
+test('pairs using only a credential even if an old local address is saved', async () => {
+  const state = { apiEndpoint: 'http://localhost:8000/api/v1/events' };
+  const fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      student_id: 'student', session_id: 'exam', capture_upload_token: 'upload',
+      server_time_iso: '2026-12-01T09:00:00Z', exam_end_time_iso: '2026-12-01T10:00:00Z',
+    }),
+  });
+  const view = await render(state, fetch);
+  expect(view.apiEndpoint).toBeUndefined();
+  view.pairingToken.value = 'credential';
+  await view.pairForm.addEventListener.mock.calls[0][1]({ preventDefault: jest.fn() });
+  const endpoint = 'https://exam-monitoring-api.onrender.com/api/v1/events';
+  expect(fetch).toHaveBeenCalledWith(endpoint + '/context', expect.objectContaining({
+    headers: { Authorization: 'Bearer credential' },
+  }));
+  expect(state.apiEndpoint).toBe(endpoint);
+});
 
 test('shows readable identifiers and only counts records for the active student', async () => {
   const view = await render({

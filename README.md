@@ -20,14 +20,11 @@ Use one laptop for the faculty dashboard and two Windows laptops for students. F
 
 Extract the entire ZIP. Open `chrome://extensions` or `edge://extensions`, enable **Developer mode**, select **Load unpacked**, and choose the extracted `BrowserExtension` folder containing `manifest.json`. Keep that folder in place while the extension is installed.
 
-| Where to enter the address | Hosted value |
-| --- | --- |
-| Windows client → Backend API URL | `https://exam-monitoring-api.onrender.com/api/v1` |
-| Extension → Exam server settings | `https://exam-monitoring-api.onrender.com/api/v1/events` |
+The Windows client and browser extension connect to the hosted exam server automatically.
 
-1. During the exam window, open `StudentExamClient.exe`. Enter your exam code, roll number, name, password, and the Windows client URL above.
+1. During the exam window, open `StudentExamClient.exe`. Enter your exam code, roll number, name, and password.
 2. On the readiness screen, review the restrictions and clipboard policy. Select **Copy browser pairing credential**. Keep this credential private.
-3. Open the extension, enter the events URL, paste the credential, and select **Pair browser**. Allow access to the exam server when prompted. **Browser monitoring begins when pairing succeeds.**
+3. Open the extension, paste the credential, and select **Pair browser**. **Browser monitoring begins when pairing succeeds.**
 4. Return to the desktop client and select **Launch Monitored Examination Session**. Edit a test file in the displayed workspace and visit a harmless test page.
 5. Submit from the desktop client. Disconnect the browser after submission and keep both clients open until pending records have synced.
 
@@ -38,7 +35,7 @@ Check the roster for each student's desktop and browser status. Confirm that the
 | Symptom | What to check |
 | --- | --- |
 | Student cannot join | Verify the exam window, code, institution, account password, and roster assignment. |
-| Browser pairing fails | Check the `/events` suffix, host permission, and credential from the current sign-in. |
+| Browser pairing fails | Check the network, server readiness and pairing credential from the current sign-in. |
 | File events are missing | Edit a file inside the watched folder. The default is `%LOCALAPPDATA%\ExamMonitoring\workspace`. Set `EXAM_WORKSPACE` before launching to change it. |
 | Dashboard loads but sign-in fails | Check API readiness, the selected staff or admin portal, and the [deployment settings](#hosted-configuration). |
 
@@ -106,7 +103,7 @@ npm --prefix dashboard ci
 npm --prefix dashboard run dev
 ```
 
-Open the [local administrator portal](http://localhost:5173/admin) or [interactive API documentation](http://127.0.0.1:8000/docs). Vite forwards API and WebSocket traffic to port 8000. For a single-machine test, use `http://127.0.0.1:8000/api/v1` in the desktop client and append `/events` in the extension. Remote clients require HTTPS.
+Open the [local administrator portal](http://localhost:5173/admin) or [interactive API documentation](http://127.0.0.1:8000/docs). Vite forwards API and WebSocket traffic to port 8000. For a single-machine test, set BACKEND_URL=http://127.0.0.1:8000/api/v1 before launching the desktop client. In a development copy of the extension, replace the single host_permissions entry in manifest.json with http://127.0.0.1:8000/* and reload it. Remote clients require HTTPS.
 
 ## Hosted configuration
 
@@ -124,13 +121,14 @@ Keep database credentials and signing secrets on the backend. After editing Vite
 ## What the system records
 
 - The Windows agent observes process activity, active window titles, file changes in the exam workspace, and clipboard changes. It excludes raw keystrokes, webcam footage, microphone audio, and continuous screenshots.
-- Clipboard capture defaults to metadata. If the organizer enables text capture, authorized staff can review excerpts of up to 2,000 characters. The desktop readiness screen displays the exam policy.
+- Clipboard capture defaults to metadata. With text capture enabled, authorized staff can review excerpts of up to 2,000 characters and the Windows clipboard owner app when available. The desktop readiness screen displays the exam policy.
+- Each new assessment compares code excerpts locally against the question and optional reference. Up to five examples link to the timeline. A recent window or domain within 15 seconds is context only. Clipboard managers can own copied text. Confirm permitted resources and submitted work before making a decision. External review receives derived operations and source categories without the excerpt, owner name or domain from this comparison.
 - The paired extension records domains, page titles, supported search queries, AI tool visits, and restricted-site events. Use a dedicated browser profile for testing.
 - Both clients queue events locally during interruptions and retry delivery. The API uses event IDs to deduplicate retries. External AI review requires explicit backend configuration.
 
 ## Reviewing code and live scores
 
-- The roster displays **No evidence** until behavioral events arrive. A measured zero means no live rule contributed. Live rules use search frequency, recognized AI navigation, blocked incidents, and clipboard activity. Repeated detections for one process incident count once. A category has diminishing returns. The percentages are review priorities, not calibrated probabilities.
+- The roster displays **No evidence** until behavioral events arrive. A measured zero means no live rule contributed. Live rules use search frequency, recognized AI navigation, blocked incidents, and clipboard activity. Repeated detections for one process incident count once. A category has diminishing returns. The points indicate faculty review priority. They are not calibrated probabilities.
 - A text change of at least 120 characters or a code-like excerpt can be correlated with a preceding search or AI visit within 60 seconds and a following workspace change within 30 seconds. The Windows client observes clipboard changes and file metadata. It cannot establish that a paste occurred or read submitted code.
 - To check exact matches, enable **Show copied text in staff evidence** when creating the exam. Analysis, reports and newly generated reviews compare complete code-like excerpts of at least 32 characters across distinct students in that exam. In the review page, **Compare with reference code** also accepts a faculty solution up to 2,000 characters. Use the separate reference field, since the exam question may be sent to an external provider.
 - Matching normalizes line endings and trims outer whitespace. Truncated and credential-redacted excerpts are excluded. The reference is used only for the requested revision and is neither saved nor sent to Gemini. External review receives counts, rule findings and selected event metadata. Staff should verify the corresponding timeline, allowed templates and actual submission. Common starter code can match.
@@ -142,7 +140,12 @@ The API uses a **100-tree Random Forest** to classify session patterns as `NORMA
 
 The six inputs are window switch count, search count, distinct domain count, recognized AI site visit count, clipboard change count, and mean time from a preceding search to a clipboard change. These are behavioral signals. A visit to an AI site alone cannot establish how a student used it. The model excludes student IDs, session IDs, clipboard text, and search text.
 
-The dashboard combines a classifier component (50%), an Isolation Forest anomaly score (25%), and behavioral rules (25%). The activity rule score is a floor for the composite. An exact match sets a minimum of 0.70 and a blocked application or website incident sets a minimum of 0.75. Class probabilities are uncalibrated. Review the timeline and capture gaps before interpreting a score, particularly for short sessions.
+The analysis page presents one faculty review priority out of 100. The higher of the activity rule score and the weighted model and indicator score determines priority. A restricted incident or an exact code match sets a minimum of 70. The roster shows only live rules. The analysis and report use the full captured history. A saved assessment is a snapshot.
+
+- The classifier contributes up to 50 points from its combined SUSPICIOUS and AI_ASSISTED class weights. The top label describes the six inputs, which exclude restricted processes and code contents.
+- Isolation Forest contributes up to 25 points. Only the part above its fitted cutoff counts, scaled by the distance between that cutoff and 1. The model uses synthetic examples. An outlier can reflect ordinary activity.
+- Indicators contribute up to 25 points. The app groups same-name restricted processes in 30-second intervals and retains all supporting events. The switching rule needs at least 15 changes between known applications in a rolling minute. The classifier still uses the original window-title feature to match training.
+- These are heuristic thresholds for review. Verify the timeline, allowed tools and recording gaps before a faculty decision. Reopen analysis to recompute older sessions. Previously stored live scores and review revisions are unchanged.
 
 ### Synthetic benchmark
 

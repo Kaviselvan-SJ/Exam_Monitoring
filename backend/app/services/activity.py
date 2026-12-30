@@ -1,5 +1,4 @@
 """Rules over observable activity. No file contents, clipboard text or peer IDs in results."""
-import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
@@ -7,6 +6,7 @@ from sqlalchemy import select
 
 from models.db_models import EventDB
 from utils.evidence import serialize_event
+from services.code_review import code_excerpt, complete_excerpt, normalized
 
 POLICY = {"BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED", "BLOCKED_WEBSITE_ACCESS", "WEBSITE_BLOCKED"}
 SEARCH = {"SEARCH", "SEARCH_QUERY"}
@@ -14,36 +14,6 @@ FILES = {"FILE_MODIFY", "FILE_CREATE", "FILE_RENAME"}
 LIVE_TYPES = POLICY | SEARCH | FILES | {
     "AI_TOOL_INTERACTION", "AI_DOMAIN_INTERACTION", "DOMAIN_VISIT", "CLIPBOARD_COPY", "CLIPBOARD_PASTE",
 }
-CODE = re.compile(
-    r"\b(?:def|class|function|fun|func|void|int|float|double|public|private|const|let|var|return|import|from|"
-    r"for|while|if|else|printf|print|cout|select|insert|create)\b|#include|=>|:=|==|!=|\w+\s*\([^()\n]*\)"
-    r"|[a-z_]\w*\s*=[^=]", re.I
-)
-
-
-def normalized(text):
-    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
-
-
-def code_excerpt(row):
-    data = row["data"]
-    if row["event_type"] != "CLIPBOARD_COPY" or row["source"] != "clipboard_monitor":
-        return ""
-    text = normalized(data.get("clipboard_excerpt") or "")
-    if len(text) < 32 or "[REDACTED_CREDENTIAL]" in text:
-        return ""
-    if not re.search(r"[(){};=]|:\s*\n", text) or len(CODE.findall(text)) < 2:
-        return ""
-    return text
-
-
-def complete_excerpt(data):
-    text = data.get("clipboard_excerpt") or ""
-    length = data.get("content_length", data.get("text_length", 0))
-    if (data.get("text_truncated") or "[REDACTED_CREDENTIAL]" in text
-            or not isinstance(length, int) or length > len(text)):
-        return ""
-    return normalized(text)
 
 
 def shared_code_ids(events):
@@ -70,7 +40,9 @@ def exam_matches(db, exam, events, cutoff=None):
 def activity_features(events, observed_ai_navigation, references, shared_ids=(), reference_code=None):
     """Process a single student's chronological events, including late uploads in capture order."""
     counts = Counter()
-    incidents = set()
+    # The analysis service loads the pipeline modules before calling this function.
+    from features import BlockedAppGroups
+    blocked = BlockedAppGroups()
     last_site = last_copy = None
     reference = normalized(reference_code or "")
 
@@ -84,11 +56,10 @@ def activity_features(events, observed_ai_navigation, references, shared_ids=(),
             continue
         when = datetime.fromisoformat(row["timestamp"])
         if kind in POLICY:
-            incident = data.get("incident_id")
-            if not isinstance(incident, str) or not incident or incident not in incidents:
+            if kind in ("BLOCKED_APPLICATION_DETECTED", "APPLICATION_BLOCKED"):
+                blocked.observe(when, data)
+            else:
                 counts["policy"] += 1
-                if isinstance(incident, str) and incident:
-                    incidents.add(incident)
         elif kind in SEARCH or observed_ai_navigation(kind, row["source"], data):
             counts["search" if kind in SEARCH else "ai"] += 1
             last_site = when, row
@@ -120,6 +91,7 @@ def activity_features(events, observed_ai_navigation, references, shared_ids=(),
             elif kind == "CLIPBOARD_PASTE" and row["source"] == "clipboard_monitor":
                 record("substantial_paste", last_copy[1], row)
 
+    counts["policy"] += blocked.groups
     return {"rule_score": rule_score(counts), **{key + "_count": counts[key] for key in (
         "excerpt", "code_copy", "large_copy", "web_then_copy", "copy_then_edit",
         "substantial_paste", "shared_code", "reference_match",

@@ -7,7 +7,7 @@ import uuid
 import time
 import urllib.request
 from datetime import datetime, timezone
-from core.online_http import open_online_request
+from core.online_http import open_online_request, student_api_url
 import urllib.error
 import tkinter as tk
 from tkinter import ttk, messagebox
@@ -33,7 +33,7 @@ class StudentDesktopApp(tk.Tk):
         self.configure(bg="#0F172A")
 
         # Session State
-        self.backend_url = os.environ.get("BACKEND_URL", "http://127.0.0.1:8000/api/v1")
+        self.backend_url = student_api_url()
         self.auth_data = None
         self.agent = None
         self.stop_event = threading.Event()
@@ -142,11 +142,6 @@ class StudentDesktopApp(tk.Tk):
         e4 = self._create_styled_entry(form_frame, self.password_var, show="*")
         e4.grid(row=3, column=1, sticky="ew", pady=8, padx=5, ipady=4)
 
-        ttk.Label(form_frame, text="Backend API URL").grid(row=4, column=0, sticky="w", pady=8, padx=5)
-        self.backend_url_var = tk.StringVar(value=self.backend_url)
-        e5 = self._create_styled_entry(form_frame, self.backend_url_var)
-        e5.grid(row=4, column=1, sticky="ew", pady=8, padx=5, ipady=4)
-
         form_frame.columnconfigure(1, weight=1)
 
         self.btn_auth = ttk.Button(self.container, text="Authenticate & Check Session Readiness", style="Accent.TButton", command=self.handle_authentication)
@@ -158,7 +153,6 @@ class StudentDesktopApp(tk.Tk):
         roll_number = self.roll_no_var.get().strip()
         name = self.name_var.get().strip()
         password = self.password_var.get().strip()
-        backend_url = self.backend_url_var.get().strip()
 
         if not session_code or not roll_number or not name:
             messagebox.showerror("Authentication Error", "Session Code, Roll Number, and Name are required fields.")
@@ -168,7 +162,7 @@ class StudentDesktopApp(tk.Tk):
         self.update_idletasks()
 
         try:
-            url = f"{backend_url}/auth/student/login"
+            url = f"{self.backend_url}/auth/student/login"
             payload = json.dumps({
                 "session_id": session_code,
                 "roll_number": roll_number,
@@ -184,7 +178,6 @@ class StudentDesktopApp(tk.Tk):
                 raise RuntimeError("Local evidence storage is unavailable. Contact the proctor.")
             MonitoringAgent.align_capture_clock(self.auth_data)
             self.capture_deadline = MonitoringAgent.online_deadline(self.auth_data)
-            self.backend_url = backend_url
             self.show_readiness_screen()
 
         except urllib.error.HTTPError as e:
@@ -199,7 +192,7 @@ class StudentDesktopApp(tk.Tk):
             self.btn_auth.config(state="normal", text="Authenticate & Check Session Readiness")
         except urllib.error.URLError as e:
             logger.warning("Backend unreachable: %s", e)
-            messagebox.showerror("Connection Failed", f"Could not connect to backend server at {backend_url}.\n\nPlease ensure the monitoring server is running.")
+            messagebox.showerror("Connection Failed", "Could not reach the exam server. Check your connection and try again shortly.")
             self.btn_auth.config(state="normal", text="Authenticate & Check Session Readiness")
         except Exception as e:
             logger.warning("Authentication failure: %s", e)
@@ -237,7 +230,7 @@ class StudentDesktopApp(tk.Tk):
         ttk.Label(rest_frame, text=f"🌐 Blocked Domains: {blocked_sites}", font=("Segoe UI", 9), foreground="#CBD5E1").pack(anchor="w")
 
         clipboard_notice = (
-            "This exam records clipboard text excerpts for authorized staff review."
+            "This exam records clipboard text excerpts and the clipboard owner app when available."
             if self.auth_data.get("capture_clipboard_text") else
             "This exam records clipboard changes and text length."
         )

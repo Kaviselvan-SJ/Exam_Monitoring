@@ -38,7 +38,7 @@ class RiskScoringEngine:
             features: Dictionary or Series of quantitative behavioral features.
             ml_predicted_label: Predicted label from ML model.
             ml_probabilities: Class probabilities dict from ML model.
-            anomaly_risk_score: Normalized Isolation Forest anomaly risk score [0.0, 1.0].
+            anomaly_risk_score: Normalized excess over the fitted outlier boundary [0.0, 1.0].
             
         Returns:
             RiskScoreResult Pydantic schema object.
@@ -55,10 +55,9 @@ class RiskScoringEngine:
         # 2. Compute Base ML Risk
         p_suspicious = ml_probabilities.get("SUSPICIOUS", 0.0)
         p_ai = ml_probabilities.get("AI_ASSISTED", 0.0)
-        ml_base_risk = max(p_suspicious, p_ai)
-        
-        if ml_predicted_label in ["SUSPICIOUS", "AI_ASSISTED"] and ml_base_risk < 0.5:
-            ml_base_risk = 0.70
+        # Mutually exclusive classes. A winning label does not justify
+        # replacing a weak model signal with a fixed 70% contribution.
+        ml_base_risk = min(1.0, p_suspicious + p_ai)
 
         # 3. Compute Indicator Penalty Score
         indicator_penalty = 0.0
@@ -80,16 +79,19 @@ class RiskScoringEngine:
             0.25 * indicator_penalty
         )
 
-        # Academic integrity policy: Prohibited application or website access escalates candidate risk
-        has_critical_violation = any(
-            ind.type in ("BLOCKED_APPLICATION_DETECTED", "BLOCKED_WEBSITE_ACCESS") for ind in indicators
-        )
-        if has_critical_violation:
-            composite_score = max(composite_score, 0.75)
-
-        # Keep observed activity visible even when the trained model lacks these features.
-        composite_score = max(composite_score, float(features.get("rule_score", 0.0)))
-        final_risk_score = round(float(max(0.0, min(1.0, composite_score))), 2)
+        # The same activity rules drive live and retrospective priority.
+        # Keep a policy minimum for offline datasets without a rule score.
+        restricted = any(ind.type in ("BLOCKED_APPLICATION_DETECTED", "BLOCKED_WEBSITE_ACCESS")
+                         for ind in indicators)
+        rule_floor = max(0.70 if restricted else 0.0, float(features.get("rule_score", 0.0)))
+        final_risk_score = round(min(1.0, max(rule_floor, composite_score)), 2)
+        components = {
+            "classifier": round(0.50 * ml_base_risk, 5),
+            "anomaly": round(0.25 * anomaly_risk_score, 5),
+            "indicators": round(0.25 * indicator_penalty, 5),
+            "weighted": round(composite_score, 5),
+            "rule_floor": rule_floor,
+        }
 
         # 5. Determine Risk Level Category
         risk_level = self.determine_risk_level(final_risk_score)
@@ -116,6 +118,7 @@ class RiskScoringEngine:
         return RiskScoreResult(
             session_id=session_id,
             student_id=student_id,
+            score_components=components,
             risk_score=final_risk_score,
             risk_level=risk_level,
             ml_predicted_label=ml_predicted_label,

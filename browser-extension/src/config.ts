@@ -1,9 +1,3 @@
-export const DEFAULT_CONFIG = {
-  apiEndpoint: 'http://127.0.0.1:8000/api/v1/events',
-  defaultStudentId: 'STU-STUDENT-001',
-  defaultSessionId: 'SESSION-EXAM-ACTIVE',
-};
-
 export const AI_TOOL_DOMAINS = [
   'chatgpt.com',
   'chat.openai.com',

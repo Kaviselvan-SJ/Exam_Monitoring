@@ -1,15 +1,12 @@
-const DEFAULT_POPUP_API_ENDPOINT = 'http://127.0.0.1:8000/api/v1/events';
 const connectionKeys = [
   'monitoringActive', 'participationToken', 'studentId', 'sessionId', 'apiEndpoint',
   'eventsCount', 'lostEvents', 'scheduledStop', 'heartbeatFailed',
 ];
 
 const form = document.querySelector<HTMLFormElement>('#pairForm')!;
-const endpoint = document.querySelector<HTMLInputElement>('#apiEndpoint')!;
 const credential = document.querySelector<HTMLInputElement>('#pairingToken')!;
 const pairButton = document.querySelector<HTMLButtonElement>('#pairButton')!;
 const disconnectButton = document.querySelector<HTMLButtonElement>('#disconnectButton')!;
-const serverSettings = document.querySelector<HTMLDetailsElement>('#serverSettings')!;
 const activeSession = document.getElementById('activeSession')!;
 const statusText = document.getElementById('statusText')!;
 const statusDot = document.getElementById('statusDot')!;
@@ -41,7 +38,6 @@ async function refreshConnection() {
   form.hidden = active;
   disconnectButton.hidden = !active;
   activeSession.hidden = !active;
-  if (!endpoint.value) endpoint.value = state.apiEndpoint || DEFAULT_POPUP_API_ENDPOINT;
 
   document.getElementById('examName')!.textContent = state.examName || 'Exam session';
   document.getElementById('studentLabel')!.textContent = state.rollNumber ? 'Roll number' : 'Student ID';
@@ -72,8 +68,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     connectionKeys.includes(key) || key.startsWith('capture-event:'))) updateConnection();
 });
 
-endpoint.addEventListener('invalid', () => { serverSettings.open = true; });
-
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (busy) return;
@@ -82,22 +76,15 @@ form.addEventListener('submit', async event => {
   pairButton.disabled = true;
   pairButton.textContent = 'Pairing…';
   try {
-    const url = new URL(endpoint.value.trim());
-    const loopback = ['localhost', '127.0.0.1'].includes(url.hostname) && url.port === '8000';
-    if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:'))
-        || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/events')) {
-      serverSettings.open = true;
-      throw new Error('Enter the approved events URL. Use HTTPS for remote servers.');
-    }
+    // The packaged extension has one approved exam server.
+    const host = chrome.runtime.getManifest().host_permissions![0];
+    const apiEndpoint = new URL("/api/v1/events", host).href;
     const token = credential.value.trim();
     if (!token) throw new Error('Paste the pairing credential from the Windows exam client.');
-    if (url.protocol === 'https:' && !await chrome.permissions.request({ origins: [url.origin + '/*'] })) {
-      throw new Error('Allow access to the exam server to pair this browser.');
-    }
-    const response = await fetch(url.href + '/context', {
+    const response = await fetch(apiEndpoint + '/context', {
       headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(8000), redirect: 'error',
     }).catch(() => {
-      throw new Error('Could not reach the exam server. Check the endpoint and try again.');
+      throw new Error('Could not reach the exam server. Check your connection and try again shortly.');
     });
     if (!response.ok) {
       if (response.status === 409) throw new Error('This exam is closed to browser monitoring.');
@@ -114,7 +101,7 @@ form.addEventListener('submit', async event => {
     if (remaining <= 0) throw new Error('This exam has ended.');
     const pairedAt = Date.now();
     await chrome.storage.local.set({
-      monitoringActive: true, participationToken: token, apiEndpoint: url.href,
+      monitoringActive: true, participationToken: token, apiEndpoint,
       captureUploadToken: context.capture_upload_token, clockOffset: Date.parse(context.server_time_iso) - pairedAt,
       studentId: context.student_id, sessionId: context.session_id, heartbeatFailed: false,
       rollNumber: context.roll_number || '', examName: context.exam_name || '',
@@ -122,7 +109,6 @@ form.addEventListener('submit', async event => {
       eventsCount: 0, lostEvents: 0, scheduledStop: pairedAt + remaining,
     });
     credential.value = '';
-    serverSettings.open = false;
   } catch (error) {
     showError(error instanceof Error ? error.message : 'Pairing failed. Try again.');
   } finally {

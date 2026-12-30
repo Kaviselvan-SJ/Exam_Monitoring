@@ -88,19 +88,28 @@ class BehavioralInferenceEngine:
         # 2. Unsupervised Anomaly Risk Score
         anomaly_risk_score = float(self.isolation_forest.calculate_risk_score(X_scaled)[0])
 
-        # 3. Composite Risk Index (Combined Supervised Risk + Anomaly Score)
+        # score_samples is inverted above, so outliers are strictly ABOVE
+        # the inverted fitted offset. Compare before rounding for presentation.
+        threshold = float(-self.isolation_forest.model.offset_)
+        is_outlier = anomaly_risk_score > threshold
+        excess = max(0.0, anomaly_risk_score - threshold) / max(1e-12, 1.0 - threshold)
+
+        # 3. Model-only index for offline tooling. Online reviews include rules.
         suspicious_prob = probabilities.get("SUSPICIOUS", 0.0)
         ai_prob = probabilities.get("AI_ASSISTED", 0.0)
-        supervised_risk = max(suspicious_prob, ai_prob)
+        supervised_risk = min(1.0, suspicious_prob + ai_prob)
 
-        composite_risk_score = float(0.70 * supervised_risk + 0.30 * anomaly_risk_score)
-        is_flagged = bool(composite_risk_score >= 0.50 or predicted_label in ["SUSPICIOUS", "AI_ASSISTED"])
+        composite_risk_score = float(0.70 * supervised_risk + 0.30 * excess)
+        is_flagged = bool(is_outlier or composite_risk_score >= 0.50 or predicted_label in ["SUSPICIOUS", "AI_ASSISTED"])
 
         return {
             "session_id": session_id,
             "predicted_label": predicted_label,
             "probabilities": probabilities,
-            "anomaly_risk_score": round(anomaly_risk_score, 4),
+            "anomaly_risk_score": anomaly_risk_score,
+            "anomaly_threshold": threshold,
+            "is_anomaly": is_outlier,
+            "anomaly_excess": excess,
             "composite_risk_score": round(composite_risk_score, 4),
             "is_flagged": is_flagged,
         }

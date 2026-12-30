@@ -61,6 +61,24 @@ def test_live_rule_scores_and_metadata_review(online_client):
     assert single < score() < 1
 
 
+def test_local_review_explains_relevance_and_owner(online_client, monkeypatch):
+    monkeypatch.setenv("ALLOW_EXTERNAL_AI_REVIEW", "false")
+    client = online_client
+    owner = staff_headers(client)
+    exam = create_exam(client, owner, capture_clipboard_text=True)
+    route, send = recorder(client, exam, join_student(client, exam, uuid4().hex))
+    copy_id = send(0, "CLIPBOARD_COPY", "clipboard_monitor", content_type="text",
+                   content_length=len(CODE), clipboard_excerpt=CODE, clipboard_owner="Notepad.exe")
+    response = client.post(route + "/llm-review", headers=owner,
+                           json={"exam_question": "Return the sum of even numbers in a list."})
+    assert response.status_code == 200, response.text
+    review = response.json()
+    assert "Possible parity solution" in review["assessment"]
+    assert "Notepad.exe" in review["assessment"]
+    assert review["evidence_summary"]["code_comparisons"][0]["ids"] == [copy_id]
+    assert "sum_only_even_values" not in response.text
+
+
 def test_exact_matches_are_exam_scoped_and_survive_provider_omission(online_client, monkeypatch):
     from services.llm_service import default_llm_service, LLMReviewResponse
 

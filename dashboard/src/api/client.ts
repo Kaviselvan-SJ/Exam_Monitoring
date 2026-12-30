@@ -30,6 +30,19 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// A late response from a previous session must never sign out a newer account.
+api.interceptors.response.use(response => response, error => {
+  if (axios.isAxiosError(error) && error.response?.status === 401 && error.config?.url !== '/auth/staff/login') {
+    const token = localStorage.getItem('staff_token');
+    if (token && error.config?.headers.Authorization === `Bearer ${token}`) {
+      localStorage.removeItem('staff_token');
+      localStorage.removeItem('staff_user');
+      window.dispatchEvent(new Event('staff-session-ended'));
+    }
+  }
+  return Promise.reject(error);
+});
+
 export const fetchExamSessions = async (status?: string): Promise<ExamSession[]> => {
   try {
     const url = status ? `/exam-sessions?status=${status}` : '/exam-sessions';
@@ -163,19 +176,23 @@ export const exportSessionReport = async (sessionId: string, format: 'json' | 'c
   saveDownload(response.data, `session_${sessionId}_report.${format}`);
 };
 
+export type StaffIdentity = { name: string; email: string; role: 'STAFF' | 'ADMIN' };
+export type StaffSession = { token: string; identity: StaffIdentity };
+
 export const staffLogin = async (
   identifier: string, password: string, portal: 'ADMIN' | 'STAFF',
-): Promise<{ token: string } | { error: string }> => {
+): Promise<StaffSession | { error: string }> => {
   try {
     const { data } = await api.post('/auth/staff/login',
       { username_or_email: identifier, password, portal },
       { timeout: signInTimeout });
-    if (typeof data?.token !== 'string' || !data.token || data.role !== portal) {
+    if (typeof data?.token !== 'string' || !data.token || data.role !== portal ||
+        typeof data.name !== 'string' || typeof data.email !== 'string') {
       return { error: 'The sign-in response could not be verified. Try again.' };
     }
     localStorage.setItem('staff_token', data.token);
     localStorage.removeItem('staff_user');
-    return { token: data.token };
+    return { token: data.token, identity: { name: data.name, email: data.email, role: portal } };
   } catch (error) {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;
@@ -272,7 +289,7 @@ export const fetchReviewHistory = async (sessionId: string, studentId: string): 
 };
 
 export const fetchStaffIdentity = async (signal?: AbortSignal) =>
-  (await api.get<{ role: string; user_id: string; institution_id: string; name: string; email: string }>(
+  (await api.get<StaffIdentity>(
     '/auth/staff/me', { timeout: signInTimeout, signal })).data;
 
 export const loadStaffList = async () => (await api.get<StaffUser[]>('/admin/staff')).data;
